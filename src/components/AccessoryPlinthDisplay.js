@@ -1,6 +1,16 @@
 'use client';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Heart, ShoppingBag, X, Play } from 'lucide-react';
+import { createPortal } from 'react-dom';
+import Link from 'next/link';
+import {
+  Heart,
+  ShoppingBag,
+  X,
+  Play,
+  Eye,
+  Ruler,
+  Palette,
+} from 'lucide-react';
 
 const TOTAL_COLUMNS = 6;
 const VISIBLE_ROWS = 3;
@@ -82,7 +92,9 @@ function ObliquePlinthCube({
       <div
         aria-hidden="true"
         className={`pointer-events-none absolute inset-x-1 ${
-          isBottomRow ? '-bottom-2.5 h-6 blur-[9px] opacity-95' : '-bottom-2 h-5 blur-[8px] opacity-80'
+          isBottomRow
+            ? '-bottom-2.5 h-6 blur-[9px] opacity-95'
+            : '-bottom-2 h-5 blur-[8px] opacity-80'
         }`}
         style={{
           background: isBottomRow
@@ -244,10 +256,59 @@ export default function AccessoryPlinthDisplay({
 }) {
   const [selectedFilter, setSelectedFilter] = useState('Semua');
   const [selectedProduct, setSelectedProduct] = useState(null);
+  const [modalSize, setModalSize] = useState('');
+  const [modalColor, setModalColor] = useState('');
   const [isDropped, setIsDropped] = useState(false);
 
   const gridRef = useRef(null);
   const lastScrollYRef = useRef(0);
+
+  // Kunci scroll halaman & dukung tombol Escape saat modal terbuka
+  useEffect(() => {
+    if (!selectedProduct) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+
+    const handleKeyDown = (e) => {
+      if (e.key === 'Escape') setSelectedProduct(null);
+    };
+    window.addEventListener('keydown', handleKeyDown);
+
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [selectedProduct]);
+
+  // Reset pilihan varian otomatis saat membuka produk baru di modal
+  useEffect(() => {
+    if (!selectedProduct) {
+      setModalSize('');
+      setModalColor('');
+      return;
+    }
+
+    const sizes = Array.isArray(selectedProduct.size_stocks)
+      ? selectedProduct.size_stocks.filter((s) => s && String(s.size || '').trim())
+      : [];
+    const colors = Array.isArray(selectedProduct.color_stocks)
+      ? selectedProduct.color_stocks.filter((c) => c && String(c.name || '').trim())
+      : [];
+
+    if (sizes.length > 0) {
+      const avail = sizes.find((s) => Number(s.stock || 0) > 0);
+      setModalSize(avail ? avail.size : sizes[0].size);
+    } else {
+      setModalSize('');
+    }
+
+    if (colors.length > 0) {
+      const availClr = colors.find((c) => Number(c.stock || 0) > 0);
+      setModalColor(availClr ? availClr.name : colors[0].name);
+    } else {
+      setModalColor('');
+    }
+  }, [selectedProduct]);
 
   // Motion scroll: jatuh dari posisi agak ke atas dengan pace slow saat scroll turun, stay saat scroll naik, dan reset saat kembali ke rak baju atas
   useEffect(() => {
@@ -352,6 +413,96 @@ export default function AccessoryPlinthDisplay({
       return { ...col, blocks };
     });
   }, [slots]);
+
+  const modalSizes = Array.isArray(selectedProduct?.size_stocks)
+    ? selectedProduct.size_stocks.filter((s) => s && String(s.size || '').trim())
+    : [];
+  const modalColors = Array.isArray(selectedProduct?.color_stocks)
+    ? selectedProduct.color_stocks.filter((c) => c && String(c.name || '').trim())
+    : [];
+  const hasModalVariants = modalSizes.length > 0 || modalColors.length > 0;
+
+  const activeModalColorObj =
+    modalColors.find((c) => c.name === modalColor) || null;
+  const activeModalSizeObj =
+    modalSizes.find((s) => s.size === modalSize) || null;
+
+  const modalAvailableStock = (() => {
+    if (!selectedProduct) return 0;
+    const base = Number(selectedProduct.stock || 0);
+    if (base <= 0) return 0;
+    if (modalSizes.length > 0 && modalColors.length > 0) {
+      return Math.min(
+        base,
+        Number(activeModalSizeObj?.stock ?? 0),
+        Number(activeModalColorObj?.stock ?? 0)
+      );
+    }
+    if (modalSizes.length > 0) {
+      return Math.min(base, Number(activeModalSizeObj?.stock ?? 0));
+    }
+    if (modalColors.length > 0) {
+      return Math.min(base, Number(activeModalColorObj?.stock ?? 0));
+    }
+    return base;
+  })();
+
+  const handleModalAddToCart = () => {
+    if (!selectedProduct || modalAvailableStock <= 0) return;
+
+    if (!hasModalVariants) {
+      onAddToCart(selectedProduct);
+      setSelectedProduct(null);
+      return;
+    }
+
+    const cart = JSON.parse(localStorage.getItem('cart') || '[]');
+    const existingIndex = cart.findIndex(
+      (item) =>
+        item.id === selectedProduct.id &&
+        (item.selected_size || '') === (modalSize || '') &&
+        (item.selected_color || '') === (modalColor || '')
+    );
+
+    const variantLabel = [modalSize, modalColor].filter(Boolean).join(' • ');
+
+    if (existingIndex > -1) {
+      cart[existingIndex].quantity = Math.min(
+        modalAvailableStock,
+        Number(cart[existingIndex].quantity || 0) + 1
+      );
+      cart[existingIndex].stock = modalAvailableStock;
+    } else {
+      cart.push({
+        id: selectedProduct.id,
+        name: selectedProduct.name,
+        price: selectedProduct.price,
+        image_url: selectedProduct.image_url,
+        stock: modalAvailableStock,
+        quantity: 1,
+        selected_size: modalSize || null,
+        selected_color: modalColor || null,
+        selected_color_hex: activeModalColorObj?.hex || null,
+        variant_label: variantLabel || null,
+      });
+    }
+
+    localStorage.setItem('cart', JSON.stringify(cart));
+    localStorage.setItem('tokokita_cart', JSON.stringify(cart));
+    window.dispatchEvent(new Event('cart-updated'));
+    alert(
+      variantLabel
+        ? `"${selectedProduct.name}" (${variantLabel}) ditambahkan ke keranjang!`
+        : `"${selectedProduct.name}" ditambahkan ke keranjang!`
+    );
+    setSelectedProduct(null);
+  };
+
+  const cacheProductForInstantOpen = (item) => {
+    try {
+      sessionStorage.setItem('prefetched_product', JSON.stringify(item));
+    } catch {}
+  };
 
   return (
     <section className="relative w-full pt-8 pb-16 sm:pb-20 bg-transparent">
@@ -469,108 +620,186 @@ export default function AccessoryPlinthDisplay({
         />
       </div>
 
-      {/* MODAL DETAIL PRODUK SAAT BALOK DIKLIK */}
-      {selectedProduct && (
-        <div
-          onClick={() => setSelectedProduct(null)}
-          className="fixed inset-0 z-50 bg-black/55 backdrop-blur-xs flex items-center justify-center p-4"
-        >
+      {/* MODAL DETAIL PRODUK SAAT BALOK DIKLIK (Scrollable & Header/Footer Sticky agar Video tidak memotong tombol) */}
+      {selectedProduct &&
+        typeof document !== 'undefined' &&
+        createPortal(
           <div
-            onClick={(e) => e.stopPropagation()}
-            className="bg-[#FAF9F6] text-neutral-950 rounded-2xl border border-stone-200 shadow-2xl max-w-lg w-full overflow-hidden"
+            onClick={() => setSelectedProduct(null)}
+            className="fixed inset-0 z-[100] bg-black/60 backdrop-blur-xs flex items-center justify-center p-4"
           >
-            <div className="flex items-center justify-between px-5 py-3.5 border-b border-stone-200">
-              <span className="text-[11px] font-mono uppercase tracking-widest text-stone-500">
-                {selectedProduct.category}
-              </span>
-              <button
-                type="button"
-                onClick={() => setSelectedProduct(null)}
-                className="p-1 rounded-lg hover:bg-stone-200/70 text-stone-600"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="bg-[#FAF9F6] text-neutral-950 rounded-2xl border border-stone-200 shadow-2xl max-w-lg w-full max-h-[90vh] flex flex-col overflow-hidden"
+            >
+              {/* Header Modal Tetap di Atas */}
+              <div className="flex items-center justify-between px-5 py-3.5 border-b border-stone-200 shrink-0 bg-[#FAF9F6]">
+                <span className="text-[11px] font-mono uppercase tracking-widest text-stone-500">
+                  {selectedProduct.category}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setSelectedProduct(null)}
+                  className="p-1.5 rounded-lg hover:bg-stone-200/70 text-stone-600 transition"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
 
-            <div className="p-6 space-y-5">
-              {/* Panggung Balok 3D Tiga Sisi di Dalam Modal */}
-              <div
-                className="relative rounded-xl overflow-hidden pt-10 px-8 flex flex-col items-center"
-                style={{
-                  background:
-                    'linear-gradient(180deg, #ECEAE4 0%, #E2DFD7 100%)',
-                }}
-              >
-                <img
-                  src={selectedProduct.image_url}
-                  alt={selectedProduct.name}
-                  className="w-44 h-44 object-contain drop-shadow-[0_14px_18px_rgba(0,0,0,0.18)] z-20"
-                />
-                {/* Contact Shadow */}
+              {/* Area Konten Tengah Bisa Di-Scroll */}
+              <div className="p-5 sm:p-6 space-y-4 overflow-y-auto flex-1">
+                {/* Panggung Balok 3D Tiga Sisi di Dalam Modal */}
                 <div
-                  className="w-36 h-3 -mt-2 mb-1 rounded-full blur-[2px] z-10"
+                  className="relative rounded-xl overflow-hidden pt-8 px-8 flex flex-col items-center"
                   style={{
                     background:
-                      'radial-gradient(ellipse at center, rgba(12,11,10,0.45) 0%, transparent 75%)',
+                      'linear-gradient(180deg, #ECEAE4 0%, #E2DFD7 100%)',
                   }}
-                />
-                {/* Mini 3-Face Oblique Pedestal */}
-                <div className="relative w-full max-w-xs pt-[22px] pr-[28px]">
+                >
+                  <img
+                    src={selectedProduct.image_url}
+                    alt={selectedProduct.name}
+                    className="w-40 h-40 object-contain drop-shadow-[0_14px_18px_rgba(0,0,0,0.18)] z-20"
+                  />
+                  {/* Contact Shadow */}
                   <div
-                    className="absolute top-0 left-0 right-0 h-[22px]"
+                    className="w-32 h-3 -mt-2 mb-1 rounded-full blur-[2px] z-10"
                     style={{
-                      clipPath:
-                        'polygon(28px 0, 100% 0, calc(100% - 28px) 100%, 0 100%)',
-                      background: '#FFFFFF',
+                      background:
+                        'radial-gradient(ellipse at center, rgba(12,11,10,0.45) 0%, transparent 75%)',
                     }}
                   />
-                  <div
-                    className="absolute top-0 right-0 bottom-0 w-[28px]"
-                    style={{
-                      clipPath: 'polygon(0 22px, 100% 0, 100% 100%, 0 100%)',
-                      background: '#DFDDD6',
-                    }}
-                  />
-                  <div className="h-8 w-full bg-[#F5F4F0]" />
-                </div>
-              </div>
-
-              <div className="space-y-1.5">
-                <h3 className="text-xl font-extrabold text-neutral-950">
-                  {selectedProduct.name}
-                </h3>
-                <p className="text-lg font-bold text-[#C83E37]">
-                  Rp {Number(selectedProduct.price).toLocaleString('id-ID')}
-                </p>
-                <p className="text-xs text-stone-600 leading-relaxed pt-1">
-                  {selectedProduct.description}
-                </p>
-                <p className="text-xs font-semibold text-stone-700 pt-1">
-                  Stok tersedia:{' '}
-                  <span className="text-neutral-950">
-                    {selectedProduct.stock} unit
-                  </span>
-                </p>
-              </div>
-
-              {selectedProduct.video_url && (
-                <div className="rounded-xl overflow-hidden border border-stone-200 bg-black">
-                  <div className="px-3 py-1.5 bg-neutral-900 text-white text-[11px] font-semibold flex items-center gap-1.5">
-                    <Play className="w-3 h-3" /> Video Preview Produk
+                  {/* Mini 3-Face Oblique Pedestal */}
+                  <div className="relative w-full max-w-xs pt-[22px] pr-[28px]">
+                    <div
+                      className="absolute top-0 left-0 right-0 h-[22px]"
+                      style={{
+                        clipPath:
+                          'polygon(28px 0, 100% 0, calc(100% - 28px) 100%, 0 100%)',
+                        background: '#FFFFFF',
+                      }}
+                    />
+                    <div
+                      className="absolute top-0 right-0 bottom-0 w-[28px]"
+                      style={{
+                        clipPath: 'polygon(0 22px, 100% 0, 100% 100%, 0 100%)',
+                        background: '#DFDDD6',
+                      }}
+                    />
+                    <div className="h-7 w-full bg-[#F5F4F0]" />
                   </div>
-                  <video
-                    src={selectedProduct.video_url}
-                    controls
-                    className="w-full max-h-48 object-contain"
-                  />
                 </div>
-              )}
 
-              <div className="flex items-center gap-2.5 pt-2">
+                {/* Judul, Harga, Deskripsi & Stok */}
+                <div className="space-y-1.5">
+                  <h3 className="text-lg sm:text-xl font-extrabold text-neutral-950">
+                    {selectedProduct.name}
+                  </h3>
+                  <p className="text-lg font-bold text-[#C83E37]">
+                    Rp {Number(selectedProduct.price).toLocaleString('id-ID')}
+                  </p>
+                  <p className="text-xs text-stone-600 leading-relaxed pt-1">
+                    {selectedProduct.description}
+                  </p>
+                  <p className="text-xs font-semibold text-stone-700 pt-1">
+                    Stok tersedia:{' '}
+                    <span className="text-neutral-950">
+                      {modalAvailableStock} unit
+                    </span>
+                  </p>
+                </div>
+
+                {/* Pilihan Varian Warna & Ukuran (jika produk memiliki varian) */}
+                {hasModalVariants && (
+                  <div className="bg-white border border-stone-200/90 rounded-xl p-3.5 space-y-3">
+                    {modalColors.length > 0 && (
+                      <div className="space-y-1.5">
+                        <span className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-neutral-800">
+                          <Palette className="w-3.5 h-3.5" /> Pilih Warna
+                        </span>
+                        <div className="flex flex-wrap gap-1.5">
+                          {modalColors.map((clr, idx) => {
+                            const out = Number(clr.stock || 0) <= 0;
+                            const active = modalColor === clr.name;
+                            return (
+                              <button
+                                key={`${clr.name}-${idx}`}
+                                type="button"
+                                onClick={() => setModalColor(clr.name)}
+                                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold border transition ${
+                                  active
+                                    ? 'bg-neutral-950 text-white border-neutral-950'
+                                    : out
+                                    ? 'bg-stone-100 text-stone-400 border-stone-200 line-through'
+                                    : 'bg-stone-50 hover:bg-stone-100 text-neutral-800 border-stone-300'
+                                }`}
+                              >
+                                <span
+                                  className="w-3 h-3 rounded-full border border-stone-400"
+                                  style={{ backgroundColor: clr.hex || '#171717' }}
+                                />
+                                <span>{clr.name}</span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+
+                    {modalSizes.length > 0 && (
+                      <div className="space-y-1.5">
+                        <span className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-neutral-800">
+                          <Ruler className="w-3.5 h-3.5" /> Pilih Ukuran
+                        </span>
+                        <div className="flex flex-wrap gap-1.5">
+                          {modalSizes.map((sz, idx) => {
+                            const out = Number(sz.stock || 0) <= 0;
+                            const active = modalSize === sz.size;
+                            return (
+                              <button
+                                key={`${sz.size}-${idx}`}
+                                type="button"
+                                onClick={() => setModalSize(sz.size)}
+                                className={`px-3 py-1 rounded-full text-xs font-semibold border transition ${
+                                  active
+                                    ? 'bg-neutral-950 text-white border-neutral-950'
+                                    : out
+                                    ? 'bg-stone-100 text-stone-400 border-stone-200 line-through'
+                                    : 'bg-stone-50 hover:bg-stone-100 text-neutral-800 border-stone-300'
+                                }`}
+                              >
+                                {sz.size}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* Video Preview Produk */}
+                {selectedProduct.video_url && (
+                  <div className="rounded-xl overflow-hidden border border-stone-200 bg-black">
+                    <div className="px-3 py-1.5 bg-neutral-900 text-white text-[11px] font-semibold flex items-center gap-1.5">
+                      <Play className="w-3 h-3" /> Video Preview Produk
+                    </div>
+                    <video
+                      src={selectedProduct.video_url}
+                      controls
+                      playsInline
+                      className="w-full max-h-52 object-contain bg-black mx-auto"
+                    />
+                  </div>
+                )}
+              </div>
+
+              {/* Footer Aksi Tetap di Bawah (Tidak Pernah Terpotong) */}
+              <div className="px-5 py-3.5 border-t border-stone-200 bg-[#FAF9F6] shrink-0 flex flex-wrap sm:flex-nowrap items-center gap-2">
                 <button
                   type="button"
                   onClick={() => onToggleWishlist(selectedProduct.id)}
-                  className="px-4 py-2.5 rounded-xl border border-stone-300 bg-white hover:bg-stone-100 text-xs font-semibold flex items-center gap-1.5 transition"
+                  className="px-3.5 py-2.5 rounded-xl border border-stone-300 bg-white hover:bg-stone-100 text-xs font-semibold flex items-center justify-center gap-1.5 transition"
                 >
                   <Heart
                     className={`w-4 h-4 ${
@@ -579,30 +808,40 @@ export default function AccessoryPlinthDisplay({
                         : 'text-neutral-700'
                     }`}
                   />
-                  {wishlist.includes(selectedProduct.id)
-                    ? 'Tersimpan'
-                    : 'Wishlist'}
+                  <span>
+                    {wishlist.includes(selectedProduct.id)
+                      ? 'Tersimpan'
+                      : 'Wishlist'}
+                  </span>
                 </button>
+
+                <Link
+                  href={`/product/${selectedProduct.id}`}
+                  onClick={() => cacheProductForInstantOpen(selectedProduct)}
+                  className="px-3.5 py-2.5 rounded-xl border border-stone-300 bg-white hover:bg-stone-100 text-neutral-900 text-xs font-semibold flex items-center justify-center gap-1.5 transition"
+                >
+                  <Eye className="w-4 h-4" />
+                  <span>Detail</span>
+                </Link>
 
                 <button
                   type="button"
-                  disabled={selectedProduct.stock <= 0}
-                  onClick={() => {
-                    onAddToCart(selectedProduct);
-                    setSelectedProduct(null);
-                  }}
-                  className="flex-1 py-2.5 px-5 rounded-xl bg-neutral-950 hover:bg-neutral-800 disabled:bg-stone-300 text-white text-xs font-bold flex items-center justify-center gap-2 transition"
+                  disabled={modalAvailableStock <= 0}
+                  onClick={handleModalAddToCart}
+                  className="w-full sm:w-auto sm:flex-1 py-2.5 px-4 rounded-xl bg-neutral-950 hover:bg-neutral-800 disabled:bg-stone-300 text-white text-xs font-bold flex items-center justify-center gap-2 transition"
                 >
-                  <ShoppingBag className="w-4 h-4" />
-                  {selectedProduct.stock > 0
-                    ? 'Tambah ke Keranjang'
-                    : 'Stok Habis'}
+                  <ShoppingBag className="w-4 h-4 shrink-0" />
+                  <span>
+                    {modalAvailableStock > 0
+                      ? 'Tambah ke Keranjang'
+                      : 'Stok Habis'}
+                  </span>
                 </button>
               </div>
             </div>
-          </div>
-        </div>
-      )}
+          </div>,
+          document.body
+        )}
     </section>
   );
 }

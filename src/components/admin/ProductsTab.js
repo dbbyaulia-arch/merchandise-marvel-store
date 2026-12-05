@@ -77,7 +77,7 @@ export default function ProductsTab({
         </div>
       </div>
 
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5 items-start">
         {filteredProducts.map((p) => {
           const { base } = parseCategoryAndTag(p.category);
           const onPlinth = isPlinthDisplayTarget(p.display_zone, base);
@@ -90,11 +90,12 @@ export default function ProductsTab({
               key={p.id}
               className="bg-[#FAF9F6] rounded-2xl border border-stone-200/90 p-4 hover:shadow-md transition flex flex-col justify-between space-y-3"
             >
-              <div className="bg-[#EAE8E4]/75 rounded-xl aspect-square flex items-center justify-center p-4 relative">
+              {/* Tinggi kotak dikunci & overflow-hidden agar foto tinggi tidak merusak proporsi */}
+              <div className="bg-[#EAE8E4]/75 rounded-xl h-56 sm:h-60 w-full overflow-hidden flex items-center justify-center p-4 relative">
                 <img
                   src={p.image_url}
                   alt={p.name}
-                  className="w-full h-full object-contain drop-shadow-sm"
+                  className="max-h-full max-w-full w-auto h-auto object-contain drop-shadow-sm"
                 />
 
                 <span
