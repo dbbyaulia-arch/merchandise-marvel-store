@@ -1,0 +1,186 @@
+'use client';
+import { useState } from 'react';
+import { supabase } from '@/lib/supabase';
+import { Pencil, Trash2, Sparkles, Plus } from 'lucide-react';
+import {
+  SAMPLE_15_PRODUCTS,
+  parseCategoryAndTag,
+  isPlinthDisplayTarget,
+} from '@/utils/adminConstants';
+
+export default function ProductsTab({
+  totalProductCount,
+  filteredProducts,
+  onOpenAddModal,
+  onOpenEditModal,
+  onReload,
+}) {
+  const [seeding, setSeeding] = useState(false);
+
+  const handleSeed15Products = async () => {
+    setSeeding(true);
+    const { error } = await supabase.from('products').insert(SAMPLE_15_PRODUCTS);
+    setSeeding(false);
+    if (error) return alert(`Gagal mengisi produk: ${error.message}`);
+    alert('15 produk katalog berhasil ditambahkan!');
+    onReload();
+  };
+
+  const handleDeleteProduct = async (id) => {
+    if (!confirm('Hapus produk ini dari katalog?')) return;
+
+    await supabase.from('wishlists').delete().eq('product_id', id);
+    await supabase.from('reviews').delete().eq('product_id', id);
+    await supabase.from('order_items').delete().eq('product_id', id);
+
+    const { error } = await supabase.from('products').delete().eq('id', id);
+    if (error) {
+      return alert(`Gagal menghapus produk: ${error.message}`);
+    }
+
+    alert('Produk berhasil dihapus dari katalog.');
+    onReload();
+  };
+
+  return (
+    <div className="space-y-5">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 className="text-lg font-extrabold text-neutral-950">
+            Kelola Produk &amp; Stok ({filteredProducts.length})
+          </h2>
+          <p className="text-xs text-stone-500">
+            Atur foto transparan, stok per ukuran &amp; warna, titik tempel hanger baju, posisi boks aksesoris, dan video demo.
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2.5">
+          {totalProductCount < 15 && (
+            <button
+              type="button"
+              onClick={handleSeed15Products}
+              disabled={seeding}
+              className="border border-stone-300 bg-white hover:bg-stone-100 text-neutral-800 px-4 py-2.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition"
+            >
+              <Sparkles className="w-4 h-4 text-amber-600" />
+              {seeding ? 'Mengisi...' : 'Isi 15 Produk Contoh (1-Klik)'}
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={onOpenAddModal}
+            className="bg-neutral-950 hover:bg-neutral-800 text-white rounded-xl px-4 py-2.5 text-xs font-semibold shadow-2xs flex items-center gap-1.5 transition"
+          >
+            <Plus className="w-4 h-4" /> Tambah Produk Baru
+          </button>
+        </div>
+      </div>
+
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
+        {filteredProducts.map((p) => {
+          const { base } = parseCategoryAndTag(p.category);
+          const onPlinth = isPlinthDisplayTarget(p.display_zone, base);
+          const slotNum = p.plinth_config?.slot;
+          const cardSizes = Array.isArray(p.size_stocks) ? p.size_stocks : [];
+          const cardColors = Array.isArray(p.color_stocks) ? p.color_stocks : [];
+
+          return (
+            <div
+              key={p.id}
+              className="bg-[#FAF9F6] rounded-2xl border border-stone-200/90 p-4 hover:shadow-md transition flex flex-col justify-between space-y-3"
+            >
+              <div className="bg-[#EAE8E4]/75 rounded-xl aspect-square flex items-center justify-center p-4 relative">
+                <img
+                  src={p.image_url}
+                  alt={p.name}
+                  className="w-full h-full object-contain drop-shadow-sm"
+                />
+
+                <span
+                  className={`absolute top-2.5 right-2.5 text-[10px] font-bold px-2.5 py-0.5 rounded-full border ${
+                    onPlinth
+                      ? 'bg-[#C93B38]/10 text-[#9E211F] border-[#C93B38]/30'
+                      : 'bg-white/90 text-stone-700 border-stone-300/80'
+                  }`}
+                >
+                  {onPlinth
+                    ? slotNum
+                      ? `Boks #${String(slotNum).padStart(2, '0')}`
+                      : 'Boks Aksesoris'
+                    : 'Rak Baju'}
+                </span>
+
+                {p.video_url && (
+                  <span className="absolute top-2.5 left-2.5 bg-neutral-950 text-white text-[10px] font-bold px-2.5 py-0.5 rounded-full">
+                    Video
+                  </span>
+                )}
+              </div>
+
+              <div className="space-y-1.5">
+                <h3 className="font-semibold text-neutral-950 text-sm line-clamp-1">
+                  {p.name}
+                </h3>
+                <p className="text-neutral-700 font-semibold text-sm">
+                  Rp {Number(p.price).toLocaleString('id-ID')}
+                </p>
+
+                {(cardSizes.length > 0 || cardColors.length > 0) && (
+                  <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                    {cardSizes.map((sz, i) => (
+                      <span
+                        key={`${sz.size}-${i}`}
+                        className="text-[10px] font-semibold bg-stone-200/75 text-neutral-800 px-2 py-0.5 rounded-md"
+                      >
+                        {sz.size}: {sz.stock}
+                      </span>
+                    ))}
+                    {cardColors.map((clr, i) => (
+                      <span
+                        key={`${clr.name}-${i}`}
+                        title={`${clr.name}: ${clr.stock} unit`}
+                        className="inline-flex items-center gap-1 text-[10px] font-semibold bg-white border border-stone-300/80 text-neutral-800 px-2 py-0.5 rounded-full"
+                      >
+                        <span
+                          className="w-2 h-2 rounded-full border border-stone-400/80"
+                          style={{ backgroundColor: clr.hex || '#171717' }}
+                        />
+                        {clr.name}: {clr.stock}
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <div className="pt-2 border-t border-stone-200/80 flex items-center justify-between text-xs">
+                <span className="text-stone-600 font-medium">
+                  {p.category} • Stok: <strong className="text-neutral-950">{p.stock}</strong>
+                </span>
+
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => onOpenEditModal(p)}
+                    title="Edit & Atur Display"
+                    className="p-2 rounded-lg bg-stone-200/70 hover:bg-neutral-950 text-neutral-800 hover:text-white transition"
+                  >
+                    <Pencil className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleDeleteProduct(p.id)}
+                    title="Hapus Produk"
+                    className="p-2 rounded-lg bg-red-50 hover:bg-red-100 text-red-600 transition"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
