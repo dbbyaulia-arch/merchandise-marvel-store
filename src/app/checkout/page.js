@@ -203,6 +203,21 @@ export default function CheckoutPage() {
 
     setLoading(true);
     try {
+      // Pastikan akun login (termasuk Google OAuth) sudah terdaftar di tabel profiles
+      await supabase.from('profiles').upsert(
+        {
+          id: user.id,
+          email: customerEmail || user.email || '',
+          full_name:
+            customerName ||
+            user.user_metadata?.full_name ||
+            user.email?.split('@')[0] ||
+            'Customer',
+          role: 'customer',
+        },
+        { onConflict: 'id', ignoreDuplicates: true }
+      );
+
       // Ambil snapshot stok awal sebelum API checkout dipanggil
       const uniqueIds = [...new Set(cartItems.map((it) => it.id).filter(Boolean))];
       const initialStockMap = {};
