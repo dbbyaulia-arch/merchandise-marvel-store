@@ -17,6 +17,96 @@ import {
   ArrowLeft,
 } from 'lucide-react';
 
+const ID_MONTH_MAP = {
+  jan: 0,
+  feb: 1,
+  mar: 2,
+  apr: 3,
+  mei: 4,
+  jun: 5,
+  jul: 6,
+  agu: 7,
+  ags: 7,
+  sep: 8,
+  okt: 9,
+  nov: 10,
+  des: 11,
+};
+
+// Konversi timestamp UTC dari Supabase ke waktu lokal WIB (Asia/Jakarta)
+const formatWaktuWIB = (dateInput) => {
+  if (!dateInput) return '-';
+
+  let parsedDate;
+  if (dateInput instanceof Date) {
+    parsedDate = dateInput;
+  } else {
+    const rawStr = String(dateInput).trim();
+    const hasTimezone = /([zZ]|[+-]\d{2}:?\d{2})$/.test(rawStr);
+    const isoUtcString = hasTimezone
+      ? rawStr
+      : rawStr.replace(' ', 'T') + 'Z';
+    parsedDate = new Date(isoUtcString);
+  }
+
+  if (Number.isNaN(parsedDate.getTime())) return String(dateInput);
+
+  const tanggal = new Intl.DateTimeFormat('id-ID', {
+    timeZone: 'Asia/Jakarta',
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+  }).format(parsedDate);
+
+  const jam = new Intl.DateTimeFormat('id-ID', {
+    timeZone: 'Asia/Jakarta',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hour12: false,
+  })
+    .format(parsedDate)
+    .replace(/:/g, '.');
+
+  return `${tanggal}, ${jam} WIB`;
+};
+
+// Konversi waktu pada timeline tracking (termasuk string UTC dari API Vercel & label "Estimasi ...") ke WIB
+const formatStepTimeWIB = (rawTime) => {
+  if (!rawTime) return '-';
+  const str = String(rawTime).trim();
+
+  if (/\bWIB$/i.test(str)) return str;
+
+  const hasEstimasiPrefix = /^Estimasi\s+/i.test(str);
+  const cleanStr = str.replace(/^Estimasi\s+/i, '').trim();
+
+  const idMatch = cleanStr.match(
+    /^(\d{1,2})\s+([A-Za-z]{3,4})\s+(\d{4}),?\s+(\d{1,2})[.:](\d{2})(?:[.:](\d{2}))?$/
+  );
+  if (idMatch) {
+    const [, dayStr, monthStr, yearStr, hourStr, minStr, secStr = '00'] = idMatch;
+    const monthIdx = ID_MONTH_MAP[monthStr.toLowerCase()];
+    if (monthIdx !== undefined) {
+      const utcDate = new Date(
+        Date.UTC(
+          Number(yearStr),
+          monthIdx,
+          Number(dayStr),
+          Number(hourStr),
+          Number(minStr),
+          Number(secStr)
+        )
+      );
+      const formatted = formatWaktuWIB(utcDate);
+      return hasEstimasiPrefix ? `Estimasi ${formatted}` : formatted;
+    }
+  }
+
+  const formatted = formatWaktuWIB(cleanStr);
+  return hasEstimasiPrefix ? `Estimasi ${formatted}` : formatted;
+};
+
 export default function OrdersPage() {
   const [orders, setOrders] = useState([]);
   const [user, setUser] = useState(null);
@@ -280,7 +370,7 @@ export default function OrdersPage() {
                       ID PESANAN: #{order.id.slice(0, 8).toUpperCase()}
                     </p>
                     <p className="text-xs text-stone-500 mt-0.5">
-                      {new Date(order.created_at).toLocaleString('id-ID')}
+                      {formatWaktuWIB(order.created_at)}
                     </p>
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
@@ -503,7 +593,9 @@ export default function OrdersPage() {
                         {step.title}
                       </p>
                       <p className="text-xs text-stone-500">{step.location}</p>
-                      <p className="text-[11px] text-stone-400 mt-0.5">{step.time}</p>
+                      <p className="text-[11px] text-stone-400 mt-0.5">
+                        {formatStepTimeWIB(step.time)}
+                      </p>
                     </div>
                   </div>
                 ))}
