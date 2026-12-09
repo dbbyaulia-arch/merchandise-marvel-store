@@ -175,13 +175,28 @@ export async function POST(request) {
           order.order_status = updatePayload.order_status;
         }
 
+        // Ambil email dari tabel profiles, lalu fallback ke auth.users bila kosong
         const { data: profile } = await supabase
           .from('profiles')
           .select('email, full_name')
           .eq('id', order.user_id)
           .maybeSingle();
 
-        if (profile?.email && process.env.EMAIL_USER && process.env.EMAIL_PASS) {
+        let recipientEmail = profile?.email || order.customer_email || null;
+        let recipientName = profile?.full_name || 'Pelanggan';
+
+        if (!recipientEmail && process.env.SUPABASE_SERVICE_ROLE_KEY && order.user_id) {
+          const { data: authUserRes } = await supabase.auth.admin.getUserById(order.user_id);
+          if (authUserRes?.user?.email) {
+            recipientEmail = authUserRes.user.email;
+            recipientName =
+              authUserRes.user.user_metadata?.full_name ||
+              authUserRes.user.user_metadata?.name ||
+              recipientName;
+          }
+        }
+
+        if (recipientEmail && process.env.EMAIL_USER && process.env.EMAIL_PASS) {
           try {
             const transporter = nodemailer.createTransport({
               service: 'gmail',
@@ -198,10 +213,10 @@ export async function POST(request) {
 
             await transporter.sendMail({
               from: `"Toko Merchandise Marvel" <${process.env.EMAIL_USER.trim()}>`,
-              to: profile.email,
+              to: recipientEmail,
               subject: emailSubject,
               html: `
-                <h3>Halo ${profile.full_name || 'Pelanggan'},</h3>
+                <h3>Halo ${recipientName},</h3>
                 <p>Terdapat pembaruan status pengiriman untuk pesanan <strong>#${order.id
                   .slice(0, 8)
                   .toUpperCase()}</strong>:</p>
@@ -219,6 +234,11 @@ export async function POST(request) {
           } catch (mailErr) {
             console.error('Gagal mengirim email update kurir:', mailErr.message);
           }
+        } else {
+          console.warn(
+            'Email update kurir tidak terkirim: recipientEmail atau kredensial SMTP kosong.',
+            { orderId: order.id, recipientEmail }
+          );
         }
       }
     }
