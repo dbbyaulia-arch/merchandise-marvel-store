@@ -25,15 +25,35 @@ function getOfficialTrackingUrl(courier = '', resi = '') {
   return COURIER_MAP[courier]?.trackingUrl || 'https://www.jne.co.id/id/tracking/trace';
 }
 
-function formatTime(dateObj) {
-  return dateObj.toLocaleString('id-ID', {
+function parseUtcDate(input) {
+  if (!input) return new Date();
+  if (input instanceof Date) return input;
+  const raw = String(input).trim();
+  const hasTz = /([zZ]|[+-]\d{2}:?\d{2})$/.test(raw);
+  return new Date(hasTz ? raw : raw.replace(' ', 'T') + 'Z');
+}
+
+function formatTime(dateInput) {
+  const dateObj = parseUtcDate(dateInput);
+
+  const tanggal = new Intl.DateTimeFormat('id-ID', {
+    timeZone: 'Asia/Jakarta',
     day: '2-digit',
     month: 'short',
     year: 'numeric',
+  }).format(dateObj);
+
+  const jam = new Intl.DateTimeFormat('id-ID', {
+    timeZone: 'Asia/Jakarta',
     hour: '2-digit',
     minute: '2-digit',
     second: '2-digit',
-  });
+    hour12: false,
+  })
+    .format(dateObj)
+    .replace(/:/g, '.');
+
+  return `${tanggal}, ${jam} WIB`;
 }
 
 export async function POST(request) {
@@ -70,7 +90,7 @@ export async function POST(request) {
     const originCoords = {
       lat: -7.282356,
       lng: 112.794925,
-      label: 'Gudang Pusat TokoKita (Surabaya)',
+      label: 'Gudang Pusat Toko Merchandise Marvel (Surabaya)',
     };
 
     const destCoords = {
@@ -82,7 +102,7 @@ export async function POST(request) {
     const isPaidOrCod = order.payment_status === 'paid' || order.payment_status === 'cod';
     const isAlreadyFinished = ['Selesai', 'Retur', 'Retur Disetujui'].includes(order.order_status);
 
-    let anchorTime = new Date(order.shipped_at || order.created_at);
+    let anchorTime = parseUtcDate(order.shipped_at || order.created_at);
     const now = new Date();
     const rawLastNotified = order.last_notified_stage;
     const lastNotified =
@@ -109,7 +129,7 @@ export async function POST(request) {
     };
 
     const stageLocations = {
-      1: 'Gudang Pusat TokoKita, Sukolilo, Surabaya',
+      1: 'Gudang Pusat Toko Merchandise Marvel, Sukolilo, Surabaya',
       2: 'Gerai Pick-up Ekspedisi Surabaya Timur',
       3: 'Hub Sortir Utama Surabaya',
       4: order.shipping_address || 'Area Pengantaran Tujuan',
@@ -177,7 +197,7 @@ export async function POST(request) {
                 : `[Update Kurir] ${stageTitles[nextStage]} (#${order.id.slice(0, 8).toUpperCase()})`;
 
             await transporter.sendMail({
-              from: `"TokoKita" <${process.env.EMAIL_USER.trim()}>`,
+              from: `"Toko Merchandise Marvel" <${process.env.EMAIL_USER.trim()}>`,
               to: profile.email,
               subject: emailSubject,
               html: `
@@ -193,7 +213,7 @@ export async function POST(request) {
               })</li>
                   <li><strong>Waktu Pembaruan:</strong> ${formatTime(now)}</li>
                 </ul>
-                <p>Pantau posisi kurir di peta melalui menu <strong>Pesanan</strong> di aplikasi TokoKita.</p>
+                <p>Pantau posisi kurir di peta melalui menu <strong>Pesanan</strong> di aplikasi Toko Merchandise Marvel.</p>
               `,
             });
           } catch (mailErr) {
@@ -225,7 +245,7 @@ export async function POST(request) {
           : 'Menunggu Pembayaran',
     };
 
-    const t0 = new Date(order.created_at);
+    const t0 = parseUtcDate(order.created_at);
     const getStageTime = (stageNum) =>
       new Date(anchorTime.getTime() + (stageNum - currentStage) * 60000);
 

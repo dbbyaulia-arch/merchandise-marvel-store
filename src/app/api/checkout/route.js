@@ -102,9 +102,9 @@ export async function POST(request) {
         });
 
         await transporter.sendMail({
-          from: `"TokoKita" <${process.env.EMAIL_USER}>`,
+          from: `"Toko Merchandise Marvel" <${process.env.EMAIL_USER}>`,
           to: customerEmail,
-          subject: `Konfirmasi Pesanan #${order.id.slice(0, 8).toUpperCase()} - TokoKita`,
+          subject: `Konfirmasi Pesanan #${order.id.slice(0, 8).toUpperCase()} - Toko Merchandise Marvel`,
           html: `
             <h3>Halo ${customerName || 'Pelanggan'},</h3>
             <p>Pesanan Anda telah berhasil dicatat dengan rincian berikut:</p>
@@ -116,7 +116,7 @@ export async function POST(request) {
             </ul>
             <p><strong>Produk Dipesan:</strong></p>
             <ul>${emailItemLines.join('')}</ul>
-            <p>Pantau status pesanan Anda melalui menu <strong>Pesanan</strong> di aplikasi TokoKita.</p>
+            <p>Pantau status pesanan Anda melalui menu <strong>Pesanan</strong> di aplikasi Toko Merchandise Marvel.</p>
           `,
         });
       } catch (mailErr) {
@@ -140,12 +140,12 @@ export async function POST(request) {
         'Content-Type': 'application/json',
       },
       body: JSON.stringify({
-        name: customerName || 'Pelanggan TokoKita',
+        name: customerName || 'Pelanggan Toko Merchandise Marvel',
         email: customerEmail,
         amount: Number(totalAmount),
         mobile: '081234567890',
         redirectUrl: `${siteUrl}/orders`,
-        description: `Pembayaran Pesanan TokoKita #${order.id.slice(0, 8).toUpperCase()}`,
+        description: `Pembayaran Pesanan Toko Merchandise Marvel #${order.id.slice(0, 8).toUpperCase()}`,
         extraData: {
           orderId: order.id,
         },

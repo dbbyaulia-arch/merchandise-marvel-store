@@ -385,7 +385,15 @@ export default function OrdersPage() {
                     >
                       Bayar: {order.payment_status.toUpperCase()} ({order.payment_method})
                     </span>
-                    <span className="px-3 py-1 rounded-full text-[11px] font-bold bg-blue-50 text-blue-700 border border-blue-200/70">
+                    <span
+                      className={`px-3 py-1 rounded-full text-[11px] font-bold border ${
+                        order.order_status === 'Retur'
+                          ? 'bg-red-50 text-red-700 border-red-200/80'
+                          : order.order_status === 'Retur Disetujui'
+                          ? 'bg-emerald-50 text-emerald-700 border-emerald-200/80'
+                          : 'bg-blue-50 text-blue-700 border-blue-200/70'
+                      }`}
+                    >
                       {order.order_status}
                     </span>
                   </div>
@@ -434,6 +442,19 @@ export default function OrdersPage() {
                         )}
                       </div>
                     ))}
+                  </div>
+                )}
+
+                {/* Info Status Pengajuan Retur (jika pembeli sudah mengajukan retur) */}
+                {order.return_reason && (
+                  <div className="bg-red-50/80 border border-red-200/80 rounded-2xl p-3.5 text-xs space-y-1">
+                    <p className="font-bold text-red-800">
+                      Status Retur:{' '}
+                      {order.order_status === 'Retur Disetujui'
+                        ? 'Disetujui Admin (Silakan hubungi CS untuk proses pengembalian)'
+                        : 'Sedang Ditinjau Admin'}
+                    </p>
+                    <p className="text-red-700">Alasan: {order.return_reason}</p>
                   </div>
                 )}
 
@@ -620,19 +641,30 @@ export default function OrdersPage() {
                 </button>
               </div>
               <div>
-                <label className="block text-xs font-bold text-neutral-700 mb-1">
+                <label className="block text-xs font-bold text-neutral-800 mb-1">
                   Rating Bintang
                 </label>
                 <select
                   value={rating}
                   onChange={(e) => setRating(e.target.value)}
-                  className="w-full border border-stone-300 p-2.5 rounded-xl text-sm"
+                  style={{ color: '#0a0a0a', backgroundColor: '#ffffff' }}
+                  className="w-full border border-stone-300 bg-white text-neutral-950 font-semibold p-2.5 rounded-xl text-sm focus:outline-none focus:border-neutral-950"
                 >
-                  <option value={5}>⭐⭐⭐⭐⭐ (5 - Sangat Puas)</option>
-                  <option value={4}>⭐⭐⭐⭐ (4 - Puas)</option>
-                  <option value={3}>⭐⭐⭐ (3 - Cukup)</option>
-                  <option value={2}>⭐⭐ (2 - Kurang)</option>
-                  <option value={1}>⭐ (1 - Kecewa)</option>
+                  <option value={5} style={{ color: '#0a0a0a', backgroundColor: '#ffffff' }}>
+                    ⭐⭐⭐⭐⭐ (5 - Sangat Puas)
+                  </option>
+                  <option value={4} style={{ color: '#0a0a0a', backgroundColor: '#ffffff' }}>
+                    ⭐⭐⭐⭐ (4 - Puas)
+                  </option>
+                  <option value={3} style={{ color: '#0a0a0a', backgroundColor: '#ffffff' }}>
+                    ⭐⭐⭐ (3 - Cukup)
+                  </option>
+                  <option value={2} style={{ color: '#0a0a0a', backgroundColor: '#ffffff' }}>
+                    ⭐⭐ (2 - Kurang)
+                  </option>
+                  <option value={1} style={{ color: '#0a0a0a', backgroundColor: '#ffffff' }}>
+                    ⭐ (1 - Kecewa)
+                  </option>
                 </select>
               </div>
               <textarea
@@ -641,7 +673,8 @@ export default function OrdersPage() {
                 placeholder="Tulis pengalaman Anda menggunakan produk ini..."
                 value={comment}
                 onChange={(e) => setComment(e.target.value)}
-                className="w-full border border-stone-300 p-3 rounded-xl text-sm"
+                style={{ color: '#0a0a0a', backgroundColor: '#ffffff' }}
+                className="w-full border border-stone-300 bg-white text-neutral-950 font-medium placeholder:text-stone-500 p-3 rounded-xl text-sm focus:outline-none focus:border-neutral-950"
               />
               <button className="w-full bg-neutral-950 hover:bg-blue-600 text-white py-3 rounded-full text-xs font-bold uppercase tracking-wider transition">
                 Kirim Ulasan
@@ -669,7 +702,8 @@ export default function OrdersPage() {
                 placeholder="Jelaskan alasan retur (misal: ukuran tidak sesuai / barang rusak saat pengiriman)..."
                 value={returnReason}
                 onChange={(e) => setReturnReason(e.target.value)}
-                className="w-full border border-stone-300 p-3 rounded-xl text-sm"
+                style={{ color: '#0a0a0a', backgroundColor: '#ffffff' }}
+                className="w-full border border-stone-300 bg-white text-neutral-950 font-medium placeholder:text-stone-500 p-3 rounded-xl text-sm focus:outline-none focus:border-neutral-950"
               />
               <button className="w-full bg-red-600 hover:bg-red-700 text-white py-3 rounded-full text-xs font-bold uppercase tracking-wider transition">
                 Kirim Pengajuan Retur
