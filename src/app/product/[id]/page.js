@@ -231,14 +231,44 @@ function ProductDetailContent() {
       if (prod) {
         setProduct(prod);
 
-        const { data: rel } = await supabase
-          .from('products')
-          .select('*')
-          .eq('category', prod.category)
-          .neq('id', prod.id)
-          .limit(4);
+        // 1. Ambil kata utama kategori (misal: "Sweater" dari "Sweater • Terlaris")
+        const mainCategory = (prod.category || '').split('•')[0].trim();
+        let finalRecommendations = [];
 
-        setRelated(rel || []);
+        // 2. Cari produk dengan kategori utama yang mirip terlebih dahulu
+        if (mainCategory) {
+          const { data: similarItems } = await supabase
+            .from('products')
+            .select('*')
+            .neq('id', prod.id)
+            .ilike('category', `%${mainCategory}%`)
+            .limit(4);
+
+          finalRecommendations = similarItems || [];
+        }
+
+        // 3. Jika jumlahnya kurang dari 4, lengkapi dengan baju/item lain dari katalog
+        if (finalRecommendations.length < 4) {
+          const excludedIds = new Set([
+            prod.id,
+            ...finalRecommendations.map((item) => item.id),
+          ]);
+
+          const { data: otherItems } = await supabase
+            .from('products')
+            .select('*')
+            .neq('id', prod.id)
+            .order('created_at', { ascending: false })
+            .limit(8);
+
+          const additionalItems = (otherItems || [])
+            .filter((item) => !excludedIds.has(item.id))
+            .slice(0, 4 - finalRecommendations.length);
+
+          finalRecommendations = [...finalRecommendations, ...additionalItems];
+        }
+
+        setRelated(finalRecommendations);
       }
 
       const { data: rev } = await supabase
@@ -856,11 +886,11 @@ function ProductDetailContent() {
           )}
         </div>
 
-        {/* Rekomendasi Produk Kategori Serupa (Warm Frosted Stone Glass) */}
+        {/* Rekomendasi Produk Serupa & Koleksi Lainnya (Warm Frosted Stone Glass) */}
         {related.length > 0 && (
           <div className="max-w-xl w-full mx-auto pt-1 space-y-3">
             <h2 className="text-xs font-extrabold uppercase tracking-[0.14em] text-stone-800">
-              Rekomendasi Serupa ({product.category})
+              Rekomendasi Serupa &amp; Koleksi Lainnya
             </h2>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
               {related.map((item) => (

@@ -4,7 +4,7 @@ import nodemailer from 'nodemailer';
 
 const supabase = createClient(
   process.env.NEXT_PUBLIC_SUPABASE_URL,
-  process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY
+  process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY
 );
 
 export async function POST(request) {
@@ -31,6 +31,16 @@ export async function POST(request) {
       );
     }
 
+    // 0. Pastikan akun pembeli tercatat di tabel profiles sebelum membuat pesanan
+    await supabase.from('profiles').upsert(
+      {
+        id: userId,
+        email: customerEmail,
+        full_name: customerName || customerEmail?.split('@')[0] || 'Pelanggan',
+      },
+      { onConflict: 'id', ignoreDuplicates: true }
+    );
+
     const isCOD = paymentMethod === 'COD';
 
     // 1. Simpan pesanan beserta titik koordinat pin peta ke tabel orders
@@ -55,7 +65,7 @@ export async function POST(request) {
 
     if (orderErr) throw new Error(orderErr.message);
 
-    // 2. Simpan detail item (termasuk label ukuran & warna) ke tabel order_items & kurangi stok produk
+    // 2. Simpan detail item ke tabel order_items & kurangi stok produk
     const emailItemLines = [];
 
     for (const item of items) {
