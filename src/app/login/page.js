@@ -32,6 +32,9 @@ export default function LoginPage() {
         provider: 'google',
         options: {
           redirectTo: `${window.location.origin}/`,
+          queryParams: {
+            prompt: 'select_account',
+          },
         },
       });
       if (error) throw error;
@@ -56,13 +59,24 @@ export default function LoginPage() {
 
       const user = data?.user;
       if (user) {
-        const { data: profile } = await supabase
+        const { data: profileById } = await supabase
           .from('profiles')
           .select('role')
           .eq('id', user.id)
           .maybeSingle();
 
-        if (profile?.role?.trim().toLowerCase() === 'admin') {
+        let resolvedRole = profileById?.role;
+
+        if (!resolvedRole && user.email) {
+          const { data: profileByEmail } = await supabase
+            .from('profiles')
+            .select('role')
+            .ilike('email', user.email.trim())
+            .maybeSingle();
+          resolvedRole = profileByEmail?.role;
+        }
+
+        if (resolvedRole?.trim().toLowerCase() === 'admin') {
           router.replace('/admin');
           router.refresh();
           return;
