@@ -6,6 +6,7 @@ import ClosetHangerRail from '@/components/ClosetHangerRail';
 import AccessoryPlinthDisplay from '@/components/AccessoryPlinthDisplay';
 import TactileFilterRoller from '@/components/TactileFilterRoller';
 import { Search, Heart } from 'lucide-react';
+import VoucherStrip from '@/components/VoucherStrip';
 
 const APPAREL_KEYWORDS = [
   'kaos',
@@ -270,6 +271,7 @@ export default function HomePage() {
           onAddToCart={handleAddToCart}
         />
       )}
+      <VoucherStrip />
     </div>
   );
 }
