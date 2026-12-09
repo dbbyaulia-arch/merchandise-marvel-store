@@ -4,7 +4,7 @@ import { bookAndGenerateResi } from '@/lib/autoShipping';
 
 const supabase = createClient(
   process.env.NEXT_PUBLIC_SUPABASE_URL,
-  process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY
+  process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY
 );
 
 export async function POST(request) {
@@ -27,13 +27,28 @@ export async function POST(request) {
       orderId &&
       ['SUCCESS', 'PAID', 'SETTLED', 'paid', 'success'].includes(String(eventStatus))
     ) {
-      await supabase
+      const { data: updatedRows, error: updateErr } = await supabase
         .from('orders')
         .update({
           payment_status: 'paid',
           order_status: 'Diproses',
         })
-        .eq('id', orderId);
+        .eq('id', orderId)
+        .select('id');
+
+      if (updateErr) {
+        return NextResponse.json({ error: updateErr.message }, { status: 500 });
+      }
+
+      if (!updatedRows || updatedRows.length === 0) {
+        return NextResponse.json(
+          {
+            error:
+              'Update status pesanan diblokir oleh RLS Supabase atau ID pesanan tidak ditemukan.',
+          },
+          { status: 403 }
+        );
+      }
 
       // Generate nomor resi otomatis & mulai antrean notifikasi 1 menit
       await bookAndGenerateResi(orderId);
