@@ -73,7 +73,6 @@ export async function POST(request) {
       return NextResponse.json({ error: 'Pesanan tidak ditemukan' }, { status: 404 });
     }
 
-    // Jangan jalankan pelacakan otomatis jika pesanan masih menunggu persetujuan Admin
     if (order.approval_status === 'pending_approval' || order.approval_status === 'rejected') {
       return NextResponse.json(
         {
@@ -86,8 +85,11 @@ export async function POST(request) {
       );
     }
 
-    // Jika pesanan sudah PAID atau COD (dan sudah disetujui) tetapi resi belum ada, terbitkan otomatis
+    const isManualMode = order.fulfillment_mode === 'manual';
+
+    // Terbitkan resi otomatis HANYA jika pesanan dalam mode Otomatis
     if (
+      !isManualMode &&
       (order.payment_status === 'paid' || order.payment_status === 'cod') &&
       !order.tracking_number
     ) {
@@ -150,10 +152,16 @@ export async function POST(request) {
       5: order.shipping_address || 'Alamat Penerima',
     };
 
-    // Naik maksimal 1 tahap per jeda 15 detik
+    // Progres otomatis 15 detik HANYA dijalankan jika mode pesanan adalah Otomatis (bukan Manual)
     const secondsSinceLastStep = (now.getTime() - anchorTime.getTime()) / 1000;
 
-    if (isPaidOrCod && !isAlreadyFinished && lastNotified < 5 && secondsSinceLastStep >= 15) {
+    if (
+      !isManualMode &&
+      isPaidOrCod &&
+      !isAlreadyFinished &&
+      lastNotified < 5 &&
+      secondsSinceLastStep >= 15
+    ) {
       const nextStage = lastNotified + 1;
       const nowIso = now.toISOString();
       const existingHistory = Array.isArray(order.tracking_history)
@@ -181,7 +189,6 @@ export async function POST(request) {
         updatePayload.order_status = 'Dikirim';
       }
 
-      // Kunci atomik agar tidak mengirim email ganda bila terjadi request bersamaan
       let lockQuery = supabase
         .from('orders')
         .update(updatePayload)
@@ -254,17 +261,11 @@ export async function POST(request) {
               })</li>
                   <li><strong>Waktu Pembaruan:</strong> ${formatTime(now)}</li>
                 </ul>
-                <p>Pantau posisi kurir di peta melalui menu <strong>Pesanan</strong> di aplikasi Toko Merchandise Marvel.</p>
               `,
             });
           } catch (mailErr) {
             console.error('Gagal mengirim email update kurir:', mailErr.message);
           }
-        } else {
-          console.warn(
-            'Email update kurir tidak terkirim: recipientEmail atau kredensial SMTP kosong.',
-            { orderId: order.id, recipientEmail }
-          );
         }
       }
     }
@@ -287,13 +288,17 @@ export async function POST(request) {
         currentStage >= 1
           ? stageTitles[currentStage]
           : isPaidOrCod
-          ? `Resi Terbit (${order.tracking_number}) - Menunggu Penjemputan Kurir`
+          ? `Resi Terbit (${order.tracking_number || '-'}) - Menunggu Penjemputan Kurir`
           : 'Menunggu Pembayaran',
     };
 
     const t0 = parseUtcDate(order.created_at);
-    const getStageTime = (stageNum) =>
-      new Date(anchorTime.getTime() + (stageNum - currentStage) * 15000);
+    const savedLogs = Array.isArray(order.tracking_history) ? order.tracking_history : [];
+    const getStageTime = (stageNum) => {
+      const matchedLog = [...savedLogs].reverse().find((item) => Number(item.step) === stageNum);
+      if (matchedLog?.timestamp) return parseUtcDate(matchedLog.timestamp);
+      return new Date(anchorTime.getTime() + (stageNum - currentStage) * 15000);
+    };
 
     const history = [
       {
@@ -312,6 +317,8 @@ export async function POST(request) {
             ? 'Menunggu Pembayaran'
             : isDone
             ? formatTime(stTime)
+            : isManualMode
+            ? 'Menunggu Pembaruan Hub Admin'
             : `Estimasi ${formatTime(stTime)}`,
           done: isDone,
         };
@@ -319,7 +326,8 @@ export async function POST(request) {
     ];
 
     return NextResponse.json({
-      source: 'system_tracking_15sec',
+      source: isManualMode ? 'admin_manual_tracking' : 'system_tracking_15sec',
+      fulfillmentMode: order.fulfillment_mode || 'auto',
       courier: order.shipping_courier,
       trackingNumber: order.tracking_number || '-',
       officialUrl: getOfficialTrackingUrl(order.shipping_courier, order.tracking_number),

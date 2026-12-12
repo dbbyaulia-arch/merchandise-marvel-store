@@ -1,187 +1,222 @@
 import { NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
 import nodemailer from 'nodemailer';
-import {
-  generateTrackingNumber,
-  computeNextAutoCheckpoint,
-} from '@/utils/shippingSimulator';
 
 const supabase = createClient(
   process.env.NEXT_PUBLIC_SUPABASE_URL,
   process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY
 );
 
-async function sendStatusEmail({ order, subject, headline, note }) {
-  if (!process.env.EMAIL_USER || !process.env.EMAIL_PASS || !order?.user_id) return;
+function generateResiCode(courier = 'JNE Reguler') {
+  const lower = String(courier).toLowerCase();
+  let prefix = 'JNE';
+  if (lower.includes('j&t') || lower.includes('jnt')) prefix = 'JT';
+  else if (lower.includes('sicepat')) prefix = 'SC';
+
+  const randomDigits = Math.floor(100000000 + Math.random() * 900000000);
+  return `${prefix}-${randomDigits}`;
+}
+
+function getStageDetails(stageNum, order, trackingNumber) {
+  const stages = {
+    1: {
+      status: 'Diproses',
+      title: `Resi Terbit (${trackingNumber || '-'}) - Menunggu Penjemputan Kurir`,
+      location: 'Gudang Pusat Toko Merchandise Marvel, Sukolilo, Surabaya',
+    },
+    2: {
+      status: 'Dikirim',
+      title: `Barang Diambil oleh Kurir ${order.shipping_courier}`,
+      location: 'Gerai Pick-up Ekspedisi Surabaya Timur',
+    },
+    3: {
+      status: 'Dikirim',
+      title: `Paket Tiba & Transit di Pusat Sortir (Hub Gateway Surabaya)`,
+      location: 'Hub Sortir Utama Surabaya',
+    },
+    4: {
+      status: 'Dikirim',
+      title: `Kurir Sedang Menuju Alamat Tujuan Anda`,
+      location: order.shipping_address || 'Area Pengantaran Tujuan',
+    },
+    5: {
+      status: 'Selesai',
+      title: `Paket Telah Tiba & Diterima di Tujuan`,
+      location: order.shipping_address || 'Alamat Penerima',
+    },
+  };
+  return stages[stageNum] || stages[1];
+}
+
+async function sendStageEmail(order, subject, statusTitle, location, trackingNumber) {
+  if (!process.env.EMAIL_USER || !process.env.EMAIL_PASS) return;
+
+  const { data: profile } = await supabase
+    .from('profiles')
+    .select('email, full_name')
+    .eq('id', order.user_id)
+    .maybeSingle();
+
+  let recipientEmail = profile?.email || order.customer_email || null;
+  let recipientName = profile?.full_name || 'Pelanggan';
+
+  if (!recipientEmail && process.env.SUPABASE_SERVICE_ROLE_KEY && order.user_id) {
+    const { data: authUserRes } = await supabase.auth.admin.getUserById(order.user_id);
+    if (authUserRes?.user?.email) {
+      recipientEmail = authUserRes.user.email;
+      recipientName =
+        authUserRes.user.user_metadata?.full_name ||
+        authUserRes.user.user_metadata?.name ||
+        recipientName;
+    }
+  }
+
+  if (!recipientEmail) return;
 
   try {
-    const { data: profile } = await supabase
-      .from('profiles')
-      .select('email, full_name')
-      .eq('id', order.user_id)
-      .maybeSingle();
-
-    if (!profile?.email) return;
-
     const transporter = nodemailer.createTransport({
       service: 'gmail',
       auth: {
-        user: process.env.EMAIL_USER,
-        pass: process.env.EMAIL_PASS,
+        user: process.env.EMAIL_USER.trim(),
+        pass: process.env.EMAIL_PASS.trim(),
       },
     });
 
     await transporter.sendMail({
-      from: `"Toko Merchandise Marvel" <${process.env.EMAIL_USER}>`,
-      to: profile.email,
+      from: `"Toko Merchandise Marvel" <${process.env.EMAIL_USER.trim()}>`,
+      to: recipientEmail,
       subject,
       html: `
-        <h3>Halo ${profile.full_name || 'Pelanggan'},</h3>
-        <p>${headline}</p>
+        <h3>Halo ${recipientName},</h3>
+        <p>Pembaruan status pengiriman untuk pesanan <strong>#${order.id
+          .slice(0, 8)
+          .toUpperCase()}</strong>:</p>
         <ul>
-          <li><strong>ID Pesanan:</strong> #${order.id.slice(0, 8).toUpperCase()}</li>
-          <li><strong>Status Terbaru:</strong> ${order.order_status}</li>
-          <li><strong>Kurir:</strong> ${order.shipping_courier || '-'}</li>
-          <li><strong>Nomor Resi:</strong> ${order.tracking_number || '-'}</li>
+          <li><strong>Status Terbaru:</strong> ${statusTitle}</li>
+          <li><strong>Lokasi Hub:</strong> ${location}</li>
+          <li><strong>Kurir & No. Resi:</strong> ${order.shipping_courier} (${
+        trackingNumber || '-'
+      })</li>
         </ul>
-        ${note ? `<p><em>Catatan: ${note}</em></p>` : ''}
       `,
     });
   } catch (err) {
-    console.error('Gagal mengirim email update resi:', err.message);
+    console.error('Gagal kirim email admin tracking:', err.message);
   }
 }
 
 export async function POST(request) {
   try {
     const body = await request.json();
-    const {
-      orderId,
-      action, // 'approve' | 'reject' | 'manual_status' | 'auto_check'
-      newStatus,
-      customTrackingNumber,
-      adminNote,
-    } = body;
+    const { orderId, action } = body;
 
     if (!orderId || !action) {
-      return NextResponse.json(
-        { error: 'Parameter orderId dan action wajib diisi.' },
-        { status: 400 }
-      );
+      return NextResponse.json({ error: 'orderId dan action wajib diisi' }, { status: 400 });
     }
 
-    const { data: order, error: fetchErr } = await supabase
+    const { data: order, error } = await supabase
       .from('orders')
       .select('*')
       .eq('id', orderId)
       .single();
 
-    if (fetchErr || !order) {
-      return NextResponse.json({ error: 'Pesanan tidak ditemukan.' }, { status: 404 });
+    if (error || !order) {
+      return NextResponse.json({ error: 'Pesanan tidak ditemukan' }, { status: 404 });
     }
 
     const nowIso = new Date().toISOString();
-    const existingHistory = Array.isArray(order.tracking_history)
-      ? order.tracking_history
-      : [];
+    const existingHistory = Array.isArray(order.tracking_history) ? order.tracking_history : [];
 
-    // 1. ADMIN MENYETUJUI PESANAN JALUR MANUAL
+    // 1. SAKELAR UBAH MODE: MANUAL <-> OTOMATIS KAPAN SAJA
+    if (action === 'toggle_mode') {
+      const nextMode = body.targetMode === 'manual' ? 'manual' : 'auto';
+      const { data: updated, error: upErr } = await supabase
+        .from('orders')
+        .update({
+          fulfillment_mode: nextMode,
+          shipped_at: nowIso,
+        })
+        .eq('id', orderId)
+        .select('*')
+        .single();
+
+      if (upErr) throw upErr;
+      return NextResponse.json({ order: updated });
+    }
+
+    // 2. PERSETUJUAN ADMIN + GENERATE RESI OTOMATIS ATAU INPUT MANUAL
     if (action === 'approve') {
-      const finalTracking =
-        customTrackingNumber && customTrackingNumber.trim() !== ''
-          ? customTrackingNumber.trim().toUpperCase()
-          : order.tracking_number || generateTrackingNumber(order.shipping_courier);
+      const manualResi = String(body.customTrackingNumber || '').trim().toUpperCase();
+      const finalResi = manualResi || order.tracking_number || generateResiCode(order.shipping_courier);
+      const nextMode = body.keepManualMode ? 'manual' : 'auto';
+      const stageInfo = getStageDetails(1, order, finalResi);
 
-      const newEntry = {
-        status: 'Dikirim',
-        description:
-          adminNote?.trim() ||
-          `Disetujui Admin — Nomor resi ${finalTracking} diterbitkan dan paket diserahkan ke ${order.shipping_courier}`,
-        location: 'Admin Fulfillment Center',
+      const logEntry = {
+        step: 1,
+        status: 'Diproses',
+        description: stageInfo.title,
+        location: stageInfo.location,
         timestamp: nowIso,
-        source: 'admin_manual',
+        source: manualResi ? 'admin_manual' : 'system_auto',
       };
 
       const { data: updated, error: upErr } = await supabase
         .from('orders')
         .update({
           approval_status: 'approved',
-          order_status: 'Dikirim',
-          tracking_number: finalTracking,
-          shipped_at: order.shipped_at || nowIso,
-          tracking_history: [...existingHistory, newEntry],
+          fulfillment_mode: nextMode,
+          tracking_number: finalResi,
+          order_status: 'Diproses',
+          last_notified_stage: 1,
+          shipped_at: nowIso,
+          tracking_history: [...existingHistory, logEntry],
         })
         .eq('id', orderId)
-        .select()
+        .select('*')
         .single();
 
-      if (upErr) throw new Error(upErr.message);
+      if (upErr) throw upErr;
 
-      await sendStatusEmail({
-        order: updated,
-        subject: `Pesanan Disetujui & Resi Terbit (${finalTracking}) - #${order.id
-          .slice(0, 8)
-          .toUpperCase()}`,
-        headline: `Pesanan Anda telah disetujui oleh Admin dan nomor resi pengiriman telah diterbitkan.`,
-        note: adminNote,
-      });
+      await sendStageEmail(
+        order,
+        `[Resi Terbit] Pesanan #${order.id.slice(0, 8).toUpperCase()} - ${finalResi}`,
+        stageInfo.title,
+        stageInfo.location,
+        finalResi
+      );
 
-      return NextResponse.json({ success: true, order: updated });
+      return NextResponse.json({ order: updated });
     }
 
-    // 2. ADMIN MENOLAK PESANAN JALUR MANUAL
+    // 3. TOLAK PESANAN
     if (action === 'reject') {
-      const reason = adminNote?.trim() || 'Pesanan ditolak oleh Admin.';
-      const newEntry = {
-        status: 'Dibatalkan',
-        description: `Ditolak Admin — ${reason}`,
-        location: 'Admin Fulfillment Center',
-        timestamp: nowIso,
-        source: 'admin_manual',
-      };
-
       const { data: updated, error: upErr } = await supabase
         .from('orders')
         .update({
           approval_status: 'rejected',
           order_status: 'Dibatalkan',
-          tracking_history: [...existingHistory, newEntry],
         })
         .eq('id', orderId)
-        .select()
+        .select('*')
         .single();
 
-      if (upErr) throw new Error(upErr.message);
-
-      await sendStatusEmail({
-        order: updated,
-        subject: `Pesanan Dibatalkan #${order.id.slice(0, 8).toUpperCase()}`,
-        headline: 'Mohon maaf, pesanan Anda tidak dapat diproses oleh Admin.',
-        note: reason,
-      });
-
-      return NextResponse.json({ success: true, order: updated });
+      if (upErr) throw upErr;
+      return NextResponse.json({ order: updated });
     }
 
-    // 3. ADMIN MENGUBAH STATUS / RESI SECARA MANUAL (OVERRIDE)
-    if (action === 'manual_status') {
-      const nextStatus = newStatus || order.order_status;
-      const nextTracking =
-        customTrackingNumber !== undefined && customTrackingNumber.trim() !== ''
-          ? customTrackingNumber.trim().toUpperCase()
-          : order.tracking_number ||
-            (nextStatus === 'Dikirim'
-              ? generateTrackingNumber(order.shipping_courier)
-              : null);
+    // 4. UPDATE TAHAP HUB SECARA MANUAL OLEH ADMIN (TERMASUK HUB GATEWAY SURABAYA)
+    if (action === 'manual_stage') {
+      const stageNum = Math.min(5, Math.max(1, Number(body.stageNumber || 1)));
+      const inputResi = String(body.customTrackingNumber || '').trim().toUpperCase();
+      const finalResi =
+        inputResi || order.tracking_number || generateResiCode(order.shipping_courier);
+      const stageInfo = getStageDetails(stageNum, order, finalResi);
 
-      const newEntry = {
-        status: nextStatus,
-        description:
-          adminNote?.trim() ||
-          `Status diperbarui manual oleh Admin menjadi "${nextStatus}"${
-            nextTracking ? ` (Resi: ${nextTracking})` : ''
-          }`,
-        location: 'Update Manual Admin',
+      const logEntry = {
+        step: stageNum,
+        status: stageInfo.status,
+        description: stageInfo.title,
+        location: stageInfo.location,
         timestamp: nowIso,
         source: 'admin_manual',
       };
@@ -189,78 +224,81 @@ export async function POST(request) {
       const { data: updated, error: upErr } = await supabase
         .from('orders')
         .update({
-          approval_status:
-            nextStatus === 'Dibatalkan'
-              ? 'rejected'
-              : order.approval_status === 'pending_approval'
-              ? 'approved'
-              : order.approval_status,
-          order_status: nextStatus,
-          tracking_number: nextTracking,
-          shipped_at:
-            nextStatus === 'Dikirim' && !order.shipped_at ? nowIso : order.shipped_at,
-          tracking_history: [...existingHistory, newEntry],
+          fulfillment_mode: 'manual',
+          tracking_number: finalResi,
+          order_status: stageInfo.status,
+          last_notified_stage: stageNum,
+          shipped_at: nowIso,
+          tracking_history: [...existingHistory, logEntry],
         })
         .eq('id', orderId)
-        .select()
+        .select('*')
         .single();
 
-      if (upErr) throw new Error(upErr.message);
+      if (upErr) throw upErr;
 
-      await sendStatusEmail({
-        order: updated,
-        subject: `Update Pengiriman: ${nextStatus} (#${order.id.slice(0, 8).toUpperCase()})`,
-        headline: `Status pengiriman pesanan Anda telah diperbarui menjadi <strong>${nextStatus}</strong>.`,
-        note: adminNote,
-      });
+      await sendStageEmail(
+        order,
+        `[Update Hub] ${stageInfo.title} (#${order.id.slice(0, 8).toUpperCase()})`,
+        stageInfo.title,
+        stageInfo.location,
+        finalResi
+      );
 
-      return NextResponse.json({ success: true, order: updated });
+      return NextResponse.json({ order: updated });
     }
 
-    // 4. CEK RESI OTOMATIS (MENARIK PROGRES CHECKPOINT KURIR BERIKUTNYA)
+    // 5. MAJUKAN 1 TAHAP OTOMATIS ON-DEMAND
     if (action === 'auto_check') {
-      const autoResult = computeNextAutoCheckpoint(order, true);
-
-      if (!autoResult) {
+      const currentStage = Number(order.last_notified_stage || 0);
+      if (currentStage >= 5) {
         return NextResponse.json({
-          success: true,
           unchanged: true,
-          message:
-            order.approval_status === 'pending_approval'
-              ? 'Pesanan masih menunggu persetujuan Admin sebelum resi dapat dilacak.'
-              : `Status sudah final atau dijeda (${order.order_status}).`,
+          message: 'Pesanan sudah mencapai tahap akhir (Terkirim / Selesai).',
           order,
         });
       }
 
+      const nextStage = currentStage + 1;
+      const finalResi = order.tracking_number || generateResiCode(order.shipping_courier);
+      const stageInfo = getStageDetails(nextStage, order, finalResi);
+
+      const logEntry = {
+        step: nextStage,
+        status: stageInfo.status,
+        description: stageInfo.title,
+        location: stageInfo.location,
+        timestamp: nowIso,
+        source: 'system_auto',
+      };
+
       const { data: updated, error: upErr } = await supabase
         .from('orders')
         .update({
-          order_status: autoResult.nextOrderStatus,
-          tracking_history: autoResult.updatedHistory,
+          tracking_number: finalResi,
+          order_status: stageInfo.status,
+          last_notified_stage: nextStage,
+          shipped_at: nowIso,
+          tracking_history: [...existingHistory, logEntry],
         })
         .eq('id', orderId)
-        .select()
+        .select('*')
         .single();
 
-      if (upErr) throw new Error(upErr.message);
+      if (upErr) throw upErr;
 
-      if (autoResult.nextOrderStatus === 'Terkirim') {
-        await sendStatusEmail({
-          order: updated,
-          subject: `Paket Telah Tiba (#${order.id.slice(0, 8).toUpperCase()})`,
-          headline: `Paket Anda dengan resi <strong>${updated.tracking_number}</strong> telah tiba di alamat tujuan.`,
-        });
-      }
+      await sendStageEmail(
+        order,
+        `[Update Kurir] ${stageInfo.title} (#${order.id.slice(0, 8).toUpperCase()})`,
+        stageInfo.title,
+        stageInfo.location,
+        finalResi
+      );
 
-      return NextResponse.json({
-        success: true,
-        order: updated,
-        latestCheckpoint: autoResult.newEntry,
-      });
+      return NextResponse.json({ order: updated });
     }
 
-    return NextResponse.json({ error: 'Aksi tidak dikenali.' }, { status: 400 });
+    return NextResponse.json({ error: 'Aksi tidak dikenal' }, { status: 400 });
   } catch (err) {
     return NextResponse.json({ error: err.message }, { status: 500 });
   }
