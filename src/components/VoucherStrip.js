@@ -1,86 +1,87 @@
 'use client';
 import { useEffect, useState } from 'react';
+import { useRouter } from 'next/navigation';
 import { supabase } from '@/lib/supabase';
-import { Ticket, Check, Copy, ArrowRight, X } from 'lucide-react';
-
-function formatRupiahShort(amount) {
-  const num = Number(amount || 0);
-  if (num >= 1000000 && num % 1000000 === 0) {
-    return `Rp ${num / 1000000}jt`;
-  }
-  if (num >= 1000 && num % 1000 === 0) {
-    return `Rp ${num / 1000}rb`;
-  }
-  return `Rp ${num.toLocaleString('id-ID')}`;
-}
+import { Ticket, Check, Lock, ArrowRight, X } from 'lucide-react';
 
 function getDiscountHeadline(voucher) {
-  const type = String(
-    voucher.discount_type || voucher.type || voucher.tipe || ''
-  ).toLowerCase();
   const value = Number(
-    voucher.discount_value ??
-      voucher.discount_amount ??
-      voucher.discount ??
-      voucher.nominal ??
-      voucher.amount ??
-      0
+    voucher.discount_amount ?? voucher.discount_value ?? voucher.discount ?? 0
   );
-
-  if (type.includes('shipping') || type.includes('ongkir')) {
-    return value > 0
-      ? `GRATIS ONGKIR ${formatRupiahShort(value)}`
-      : 'GRATIS ONGKIR';
-  }
-  if (type.includes('percent') || type.includes('persen')) {
-    return `DISKON ${value}%`;
-  }
   return `DISKON Rp ${value.toLocaleString('id-ID')}`;
 }
 
 export default function VoucherStrip() {
+  const router = useRouter();
+  const [user, setUser] = useState(null);
   const [vouchers, setVouchers] = useState([]);
+  const [productNames, setProductNames] = useState({});
+  const [claimedMap, setClaimedMap] = useState({}); // { [CODE]: { is_used: boolean } }
+  const [claimingCode, setClaimingCode] = useState('');
   const [copiedCode, setCopiedCode] = useState('');
   const [showAllModal, setShowAllModal] = useState(false);
 
   useEffect(() => {
-    const fetchActiveVouchers = async () => {
-      const { data, error } = await supabase.from('vouchers').select('*');
+    const loadData = async () => {
+      const [voucherRes, prodRes, authRes] = await Promise.all([
+        supabase.from('vouchers').select('*'),
+        supabase.from('products').select('id, name'),
+        supabase.auth.getUser(),
+      ]);
 
-      if (error) {
-        console.error('Gagal memuat voucher landing page:', error.message);
-        return;
-      }
+      const currentUser = authRes?.data?.user || null;
+      setUser(currentUser);
 
-      if (!data || data.length === 0) return;
+      const prodMap = {};
+      (prodRes.data || []).forEach((p) => {
+        prodMap[p.id] = p.name;
+      });
+      setProductNames(prodMap);
 
       const now = new Date();
-      const validVouchers = data.filter((v) => {
-        const rawCode = v.code || v.voucher_code || v.kode;
+      const validVouchers = (voucherRes.data || []).filter((v) => {
+        const rawCode = v.code || v.voucher_code;
         if (!rawCode) return false;
-        if (v.is_active === false || v.active === false) return false;
-        const expiry = v.expires_at || v.valid_until || v.expired_at || v.end_date;
+        if (v.is_active === false) return false;
+        const expiry = v.expires_at || v.valid_until || v.expired_at;
         if (expiry && new Date(expiry) < now) return false;
-        if (
-          v.usage_limit !== null &&
-          v.usage_limit !== undefined &&
-          Number(v.used_count || 0) >= Number(v.usage_limit)
-        ) {
-          return false;
-        }
         return true;
       });
-
       setVouchers(validVouchers);
+
+      if (currentUser) {
+        const [claimsRes, ordersRes] = await Promise.all([
+          supabase
+            .from('voucher_claims')
+            .select('voucher_code, is_used')
+            .eq('user_id', currentUser.id),
+          supabase
+            .from('orders')
+            .select('voucher_code, order_status')
+            .eq('user_id', currentUser.id)
+            .not('voucher_code', 'is', null),
+        ]);
+
+        const statusByCode = {};
+        (claimsRes.data || []).forEach((c) => {
+          const code = String(c.voucher_code || '').trim().toUpperCase();
+          if (code) statusByCode[code] = { is_used: Boolean(c.is_used) };
+        });
+
+        (ordersRes.data || []).forEach((o) => {
+          if (['Dibatalkan', 'Retur Disetujui'].includes(o.order_status)) return;
+          const code = String(o.voucher_code || '').trim().toUpperCase();
+          if (code) statusByCode[code] = { is_used: true };
+        });
+
+        setClaimedMap(statusByCode);
+      }
     };
 
-    fetchActiveVouchers();
+    loadData();
   }, []);
 
-  const handleCopyCode = async (code) => {
-    if (!code) return;
-    const cleanCode = String(code).trim().toUpperCase();
-
+  const copyToClipboard = async (cleanCode) => {
     try {
       await navigator.clipboard.writeText(cleanCode);
     } catch {
@@ -102,22 +103,75 @@ export default function VoucherStrip() {
     }, 2500);
   };
 
+  const handleClaimVoucher = async (voucher) => {
+    const cleanCode = String(voucher.code || '').trim().toUpperCase();
+    if (!cleanCode) return;
+
+    if (!user) {
+      alert(
+        'Silakan login terlebih dahulu untuk mengklaim voucher (1 akun hanya memiliki 1 kali kesempatan klaim).'
+      );
+      router.push('/login');
+      return;
+    }
+
+    const existingStatus = claimedMap[cleanCode];
+    if (existingStatus?.is_used) {
+      alert(
+        `Voucher ${cleanCode} sudah pernah Anda gunakan. Setiap akun hanya memiliki 1 kali kesempatan.`
+      );
+      return;
+    }
+
+    // Jika sudah diklaim namun belum dipakai checkout, langsung salin ulang kodenya
+    if (existingStatus && !existingStatus.is_used) {
+      await copyToClipboard(cleanCode);
+      return;
+    }
+
+    setClaimingCode(cleanCode);
+    try {
+      const { error } = await supabase.from('voucher_claims').insert([
+        {
+          user_id: user.id,
+          voucher_id: voucher.id || null,
+          voucher_code: cleanCode,
+          is_used: false,
+        },
+      ]);
+
+      if (error) {
+        if (error.code === '23505') {
+          setClaimedMap((prev) => ({ ...prev, [cleanCode]: { is_used: false } }));
+          await copyToClipboard(cleanCode);
+          return;
+        }
+        throw new Error(error.message);
+      }
+
+      setClaimedMap((prev) => ({ ...prev, [cleanCode]: { is_used: false } }));
+      await copyToClipboard(cleanCode);
+    } catch (err) {
+      alert('Gagal mengklaim voucher: ' + err.message);
+    } finally {
+      setClaimingCode('');
+    }
+  };
+
   if (vouchers.length === 0) return null;
 
   const visibleVouchers = vouchers.slice(0, 3);
 
   const renderTicketCard = (voucher, index, isModal = false) => {
-    const code = String(voucher.code || voucher.voucher_code || voucher.kode || '')
-      .trim()
-      .toUpperCase();
-    const minPurchase = Number(
-      voucher.min_purchase ??
-        voucher.min_order ??
-        voucher.minimum_purchase ??
-        voucher.min_belanja ??
-        0
-    );
+    const code = String(voucher.code || '').trim().toUpperCase();
+    const targetName = voucher.product_id
+      ? productNames[voucher.product_id] || '1 Produk Pilihan'
+      : '1 Produk Pilihan';
+    const claimState = claimedMap[code];
+    const isUsed = Boolean(claimState?.is_used);
+    const isClaimed = Boolean(claimState && !claimState.is_used);
     const isCopied = copiedCode === code;
+    const isBusy = claimingCode === code;
     const isFeatured =
       voucher.is_featured === true || (!isModal && index === 1 && vouchers.length >= 2);
 
@@ -125,12 +179,12 @@ export default function VoucherStrip() {
       <div
         key={voucher.id || code}
         className={`relative bg-white/95 hover:bg-white border border-stone-200/90 rounded-2xl shadow-2xs transition flex items-stretch justify-between ${
-          isModal ? 'w-full' : 'min-w-[260px] flex-1'
+          isModal ? 'w-full' : 'min-w-[275px] flex-1'
         }`}
       >
         {isFeatured && (
           <span className="absolute -top-2.5 left-1/2 -translate-x-1/2 bg-[#9E211F] text-white text-[9px] font-extrabold tracking-wider uppercase px-2.5 py-0.5 rounded-full shadow-xs whitespace-nowrap">
-            SPESIAL
+            1X KLAIM • 1 PRODUK
           </span>
         )}
 
@@ -138,10 +192,11 @@ export default function VoucherStrip() {
           <p className="text-xs sm:text-[13px] font-extrabold text-neutral-950 tracking-tight truncate">
             {getDiscountHeadline(voucher)}
           </p>
-          <p className="text-[11px] text-stone-500 mt-0.5 truncate">
-            {minPurchase > 0
-              ? `Min. Belanja ${formatRupiahShort(minPurchase)}`
-              : 'Tanpa Min. Belanja'}
+          <p className="text-[11px] font-semibold text-[#9E211F] mt-0.5 truncate">
+            Khusus: {targetName}
+          </p>
+          <p className="text-[10px] text-stone-500 mt-0.5">
+            Maks. 1x klaim/akun • 1 unit
           </p>
         </div>
 
@@ -163,21 +218,30 @@ export default function VoucherStrip() {
           </span>
           <button
             type="button"
-            onClick={() => handleCopyCode(code)}
-            className={`px-3.5 py-1 rounded-full text-[10px] font-extrabold tracking-wider uppercase flex items-center gap-1 transition cursor-pointer ${
-              isCopied
-                ? 'bg-emerald-700 text-white'
-                : 'bg-neutral-950 hover:bg-[#9E211F] text-white'
+            disabled={isUsed || isBusy}
+            onClick={() => handleClaimVoucher(voucher)}
+            className={`px-3 py-1 rounded-full text-[10px] font-extrabold tracking-wider uppercase flex items-center gap-1 transition ${
+              isUsed
+                ? 'bg-stone-200 text-stone-500 cursor-not-allowed'
+                : isCopied || isClaimed
+                ? 'bg-emerald-700 text-white cursor-pointer'
+                : 'bg-neutral-950 hover:bg-[#9E211F] text-white cursor-pointer'
             }`}
           >
-            {isCopied ? (
+            {isUsed ? (
+              <>
+                <Lock className="w-2.5 h-2.5" /> Terpakai
+              </>
+            ) : isCopied ? (
               <>
                 <Check className="w-3 h-3" /> Tersalin
               </>
-            ) : (
+            ) : isClaimed ? (
               <>
-                <Copy className="w-2.5 h-2.5" /> Salin
+                <Check className="w-3 h-3" /> Diklaim
               </>
+            ) : (
+              <span>{isBusy ? 'Proses...' : 'Klaim 1x'}</span>
             )}
           </button>
         </div>
@@ -198,7 +262,7 @@ export default function VoucherStrip() {
                 <Ticket className="w-3 h-3" />
               </span>
               <span className="text-[11px] font-extrabold uppercase tracking-[0.12em] text-neutral-900">
-                Voucher Promo Aktif • Salin Kode untuk Diskon
+                Voucher Promo • 1x Klaim per Akun (Khusus 1 Produk)
               </span>
             </div>
 

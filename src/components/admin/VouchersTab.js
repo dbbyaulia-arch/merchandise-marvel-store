@@ -1,10 +1,14 @@
 'use client';
 import { useEffect, useMemo, useState } from 'react';
 import { supabase } from '@/lib/supabase';
-import { Ticket, Users, TrendingUp, ShoppingBag, Trash2 } from 'lucide-react';
+import { Ticket, Users, TrendingUp, ShoppingBag, Trash2, Package } from 'lucide-react';
 
 export default function VouchersTab({ vouchers = [], onReload }) {
-  const [newVoucher, setNewVoucher] = useState({ code: '', discount_amount: '15000' });
+  const [newVoucher, setNewVoucher] = useState({
+    code: '',
+    discount_amount: '15000',
+    product_id: '',
+  });
   const [orders, setOrders] = useState([]);
   const [orderItems, setOrderItems] = useState([]);
   const [products, setProducts] = useState([]);
@@ -16,7 +20,10 @@ export default function VouchersTab({ vouchers = [], onReload }) {
       const [ordRes, itemRes, prodRes] = await Promise.all([
         supabase.from('orders').select('*'),
         supabase.from('order_items').select('*'),
-        supabase.from('products').select('id, name, image_url, category'),
+        supabase
+          .from('products')
+          .select('id, name, price, image_url, category')
+          .order('name', { ascending: true }),
       ]);
 
       setOrders(ordRes.data || []);
@@ -28,20 +35,30 @@ export default function VouchersTab({ vouchers = [], onReload }) {
     loadVoucherAnalytics();
   }, [vouchers]);
 
+  const productLookup = useMemo(
+    () => Object.fromEntries(products.map((p) => [p.id, p])),
+    [products]
+  );
+
   const handleAddVoucher = async (e) => {
     e.preventDefault();
     const cleanCode = newVoucher.code.toUpperCase().trim();
     if (!cleanCode) return;
+    if (!newVoucher.product_id) {
+      return alert('Pilih 1 produk target yang berhak menggunakan voucher ini.');
+    }
 
     const { error } = await supabase.from('vouchers').insert([
       {
         code: cleanCode,
         discount_amount: Number(newVoucher.discount_amount || 0),
+        product_id: newVoucher.product_id,
         is_active: true,
       },
     ]);
     if (error) return alert(`Gagal menambah voucher: ${error.message}`);
-    setNewVoucher({ code: '', discount_amount: '15000' });
+
+    setNewVoucher({ code: '', discount_amount: '15000', product_id: '' });
     if (onReload) onReload();
   };
 
@@ -62,7 +79,6 @@ export default function VouchersTab({ vouchers = [], onReload }) {
     );
 
     const voucherOrderMap = Object.fromEntries(voucherOrders.map((o) => [o.id, o]));
-    const productLookup = Object.fromEntries(products.map((p) => [p.id, p]));
 
     const uniqueUsers = new Set(
       voucherOrders.map((o) => o.user_id).filter(Boolean)
@@ -73,7 +89,6 @@ export default function VouchersTab({ vouchers = [], onReload }) {
       0
     );
 
-    // Hitung statistik per kode voucher & produk terlaris per kode
     const perCodeStats = {};
     for (const ord of voucherOrders) {
       const code = String(ord.voucher_code).trim().toUpperCase();
@@ -90,7 +105,6 @@ export default function VouchersTab({ vouchers = [], onReload }) {
       perCodeStats[code].totalDiscount += Number(ord.discount_amount || 0);
     }
 
-    // Hitung akumulasi produk yang dibeli menggunakan voucher
     const productStatsMap = {};
 
     for (const item of orderItems) {
@@ -139,29 +153,35 @@ export default function VouchersTab({ vouchers = [], onReload }) {
       perCodeStats,
       topProducts,
     };
-  }, [orders, orderItems, products]);
+  }, [orders, orderItems, productLookup]);
 
   return (
     <div className="space-y-6">
-      {/* KARTU 1: FORM TAMBAH VOUCHER & DAFTAR KODE */}
+      {/* KARTU 1: FORM TAMBAH VOUCHER (1 VOUCHER = 1 PRODUK, 1X KLAIM PER AKUN) */}
       <div className="bg-[#FAF9F6] rounded-2xl border border-stone-200/90 p-6 shadow-2xs space-y-5">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <h2 className="text-lg font-extrabold text-neutral-950">
-            Kelola Kode Voucher Diskon
-          </h2>
+          <div>
+            <h2 className="text-lg font-extrabold text-neutral-950">
+              Kelola Kode Voucher Diskon
+            </h2>
+            <p className="text-xs text-stone-500 mt-0.5">
+              Setiap akun hanya dapat mengklaim &amp; memakai voucher 1 kali, dan setiap voucher khusus untuk 1 produk saja.
+            </p>
+          </div>
           <span className="text-xs font-semibold text-stone-500">
             {vouchers.length} kode aktif
           </span>
         </div>
 
-        <form onSubmit={handleAddVoucher} className="flex flex-wrap gap-3">
+        <form onSubmit={handleAddVoucher} className="grid grid-cols-1 sm:grid-cols-12 gap-3">
           <input
             required
             placeholder="Kode Voucher (misal: MARVEL20K)"
             value={newVoucher.code}
             onChange={(e) => setNewVoucher({ ...newVoucher, code: e.target.value })}
-            className="border border-stone-300 bg-white text-neutral-950 font-medium placeholder:text-stone-400 p-2.5 rounded-xl text-sm uppercase"
+            className="sm:col-span-3 border border-stone-300 bg-white text-neutral-950 font-medium placeholder:text-stone-400 p-2.5 rounded-xl text-sm uppercase"
           />
+
           <input
             required
             type="text"
@@ -174,30 +194,36 @@ export default function VouchersTab({ vouchers = [], onReload }) {
                 discount_amount: e.target.value.replace(/\D/g, ''),
               })
             }
-            className="border border-stone-300 bg-white text-neutral-950 font-medium placeholder:text-stone-400 p-2.5 rounded-xl text-sm w-48"
+            className="sm:col-span-3 border border-stone-300 bg-white text-neutral-950 font-medium placeholder:text-stone-400 p-2.5 rounded-xl text-sm"
           />
-          <button className="bg-neutral-950 hover:bg-neutral-800 text-white px-5 py-2.5 rounded-xl text-sm font-semibold transition cursor-pointer">
-            + Tambah Voucher
+
+          <select
+            required
+            value={newVoucher.product_id}
+            onChange={(e) => setNewVoucher({ ...newVoucher, product_id: e.target.value })}
+            className="sm:col-span-4 border border-stone-300 bg-white text-neutral-950 font-medium p-2.5 rounded-xl text-sm"
+          >
+            <option value="">-- Pilih 1 Produk Khusus Voucher --</option>
+            {products.map((prod) => (
+              <option key={prod.id} value={prod.id}>
+                {prod.name} (Rp {Number(prod.price).toLocaleString('id-ID')})
+              </option>
+            ))}
+          </select>
+
+          <button className="sm:col-span-2 bg-neutral-950 hover:bg-neutral-800 text-white px-4 py-2.5 rounded-xl text-xs sm:text-sm font-semibold transition cursor-pointer">
+            + Tambah
           </button>
         </form>
 
-        {/* Daftar Voucher Beserta Statistik Pemakaian per Kode */}
+        {/* Daftar Voucher Beserta Produk Target & Statistik Pemakaian */}
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3 pt-1">
           {vouchers.map((v) => {
             const cleanCode = String(v.code || '').trim().toUpperCase();
             const stat = analytics.perCodeStats[cleanCode];
             const uses = stat?.uses || 0;
             const userCount = stat?.users?.size || 0;
-
-            let topProductForCode = null;
-            if (stat?.productQty) {
-              const sortedProds = Object.entries(stat.productQty).sort(
-                (a, b) => b[1] - a[1]
-              );
-              if (sortedProds.length > 0) {
-                topProductForCode = `${sortedProds[0][0]} (${sortedProds[0][1]}x)`;
-              }
-            }
+            const targetProduct = v.product_id ? productLookup[v.product_id] : null;
 
             return (
               <div
@@ -205,12 +231,20 @@ export default function VouchersTab({ vouchers = [], onReload }) {
                 className="bg-white border border-stone-200/90 rounded-2xl p-4 flex flex-col justify-between gap-3 shadow-2xs"
               >
                 <div className="flex items-start justify-between gap-2">
-                  <div>
+                  <div className="min-w-0">
                     <span className="inline-block font-mono text-sm font-extrabold text-neutral-950 bg-stone-100 border border-stone-200 px-2.5 py-0.5 rounded-lg">
                       {cleanCode}
                     </span>
                     <p className="text-xs font-bold text-[#9E211F] mt-1.5">
                       Potongan Rp {Number(v.discount_amount).toLocaleString('id-ID')}
+                    </p>
+                    <p className="text-[11px] font-semibold text-neutral-700 mt-1 flex items-center gap-1 truncate">
+                      <Package className="w-3 h-3 text-stone-500 shrink-0" />
+                      <span className="truncate">
+                        {targetProduct
+                          ? `Khusus: ${targetProduct.name}`
+                          : 'Belum terikat produk'}
+                      </span>
                     </p>
                   </div>
 
@@ -218,7 +252,7 @@ export default function VouchersTab({ vouchers = [], onReload }) {
                     type="button"
                     onClick={() => deleteVoucher(v.id, cleanCode)}
                     title="Hapus Voucher"
-                    className="p-1.5 rounded-lg text-stone-400 hover:text-red-600 hover:bg-red-50 transition cursor-pointer"
+                    className="p-1.5 rounded-lg text-stone-400 hover:text-red-600 hover:bg-red-50 transition cursor-pointer shrink-0"
                   >
                     <Trash2 className="w-4 h-4" />
                   </button>
@@ -228,13 +262,13 @@ export default function VouchersTab({ vouchers = [], onReload }) {
                   <div className="flex items-center justify-between">
                     <span>Total Dipakai:</span>
                     <span className="font-bold text-neutral-900">
-                      {uses}x ({userCount} orang)
+                      {uses}x ({userCount} akun)
                     </span>
                   </div>
-                  <div className="flex items-start justify-between gap-2">
-                    <span className="shrink-0">Produk Terbanyak:</span>
-                    <span className="min-w-0 font-semibold text-neutral-800 text-right truncate">
-                      {topProductForCode || 'Belum ada'}
+                  <div className="flex items-center justify-between">
+                    <span>Batas Klaim:</span>
+                    <span className="font-semibold text-neutral-800">
+                      1x / Akun • 1 Unit Produk
                     </span>
                   </div>
                 </div>

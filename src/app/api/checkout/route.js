@@ -33,15 +33,6 @@ export async function POST(request) {
       );
     }
 
-    const resolvedVoucherCode = (voucherCode || body.voucher_code || '')
-      .toString()
-      .trim()
-      .toUpperCase() || null;
-    const resolvedDiscountAmount = Number(
-      discountAmount ?? body.discount_amount ?? 0
-    );
-
-    // 0. Pastikan akun pembeli tercatat di tabel profiles sebelum membuat pesanan
     await supabase.from('profiles').upsert(
       {
         id: userId,
@@ -52,14 +43,79 @@ export async function POST(request) {
     );
 
     const isCOD = paymentMethod === 'COD';
+    const cleanVoucherCode = voucherCode ? String(voucherCode).trim().toUpperCase() : null;
+    let verifiedDiscount = 0;
 
-    // 1. Simpan pesanan beserta titik koordinat pin peta & kode voucher ke tabel orders
+    // Validasi ketat server-side untuk voucher (1x/akun & khusus 1 unit dari 1 produk target)
+    if (cleanVoucherCode) {
+      const { data: voucherRow, error: voucherErr } = await supabase
+        .from('vouchers')
+        .select('*')
+        .eq('code', cleanVoucherCode)
+        .eq('is_active', true)
+        .maybeSingle();
+
+      if (voucherErr || !voucherRow) {
+        return NextResponse.json(
+          { error: 'Kode voucher tidak valid atau sudah tidak aktif.' },
+          { status: 400 }
+        );
+      }
+
+      const { data: pastOrders } = await supabase
+        .from('orders')
+        .select('id, order_status')
+        .eq('user_id', userId)
+        .eq('voucher_code', cleanVoucherCode);
+
+      const alreadyUsed = (pastOrders || []).some(
+        (o) => !['Dibatalkan', 'Retur Disetujui'].includes(o.order_status)
+      );
+
+      if (alreadyUsed) {
+        return NextResponse.json(
+          {
+            error: `Akun Anda sudah pernah menggunakan voucher ${cleanVoucherCode} (maksimal 1 kali per akun).`,
+          },
+          { status: 400 }
+        );
+      }
+
+      const targetItem = voucherRow.product_id
+        ? items.find((it) => it.id === voucherRow.product_id)
+        : items[0];
+
+      if (!targetItem) {
+        return NextResponse.json(
+          {
+            error: `Voucher ${cleanVoucherCode} hanya berlaku untuk 1 produk tertentu yang tidak ada di keranjang Anda.`,
+          },
+          { status: 400 }
+        );
+      }
+
+      const maxVoucherValue = Number(
+        voucherRow.discount_amount ?? voucherRow.discount_value ?? discountAmount ?? 0
+      );
+      verifiedDiscount = Math.min(maxVoucherValue, Number(targetItem.price || 0));
+    }
+
+    const subtotalServer = items.reduce(
+      (sum, it) => sum + Number(it.price || 0) * Number(it.quantity || 1),
+      0
+    );
+    const finalTotalAmount = Math.max(
+      0,
+      subtotalServer + Number(shippingCost || 0) - verifiedDiscount
+    );
+
+    // 1. Simpan pesanan ke tabel orders
     const { data: order, error: orderErr } = await supabase
       .from('orders')
       .insert([
         {
           user_id: userId,
-          total_amount: Number(totalAmount),
+          total_amount: finalTotalAmount,
           shipping_courier: shippingCourier,
           shipping_cost: Number(shippingCost || 0),
           shipping_address: shippingAddress,
@@ -68,14 +124,27 @@ export async function POST(request) {
           payment_method: paymentMethod,
           payment_status: isCOD ? 'cod' : 'pending',
           order_status: isCOD ? 'Diproses' : 'Menunggu Pembayaran',
-          voucher_code: resolvedVoucherCode,
-          discount_amount: resolvedDiscountAmount,
+          voucher_code: cleanVoucherCode,
+          discount_amount: verifiedDiscount,
         },
       ])
       .select()
       .single();
 
     if (orderErr) throw new Error(orderErr.message);
+
+    // Tandai 1x klaim akun sebagai sudah terpakai
+    if (cleanVoucherCode) {
+      await supabase.from('voucher_claims').upsert(
+        {
+          user_id: userId,
+          voucher_code: cleanVoucherCode,
+          is_used: true,
+          used_at: new Date().toISOString(),
+        },
+        { onConflict: 'user_id,voucher_code' }
+      );
+    }
 
     // 2. Simpan detail item ke tabel order_items & kurangi stok produk
     const emailItemLines = [];
@@ -123,10 +192,6 @@ export async function POST(request) {
           },
         });
 
-        const voucherEmailLine = resolvedVoucherCode
-          ? `<li><strong>Voucher Promo:</strong> ${resolvedVoucherCode} (-Rp ${resolvedDiscountAmount.toLocaleString('id-ID')})</li>`
-          : '';
-
         await transporter.sendMail({
           from: `"Toko Merchandise Marvel" <${process.env.EMAIL_USER}>`,
           to: customerEmail,
@@ -136,8 +201,11 @@ export async function POST(request) {
             <p>Pesanan Anda telah berhasil dicatat dengan rincian berikut:</p>
             <ul>
               <li><strong>ID Pesanan:</strong> #${order.id.slice(0, 8).toUpperCase()}</li>
-              ${voucherEmailLine}
-              <li><strong>Total Tagihan:</strong> Rp ${Number(totalAmount).toLocaleString('id-ID')}</li>
+              <li><strong>Total Tagihan:</strong> Rp ${finalTotalAmount.toLocaleString('id-ID')}${
+            cleanVoucherCode
+              ? ` (Termasuk diskon voucher <strong>${cleanVoucherCode}</strong> -Rp ${verifiedDiscount.toLocaleString('id-ID')})`
+              : ''
+          }</li>
               <li><strong>Metode Pembayaran:</strong> ${paymentMethod}</li>
               <li><strong>Kurir & Alamat:</strong> ${shippingCourier} - ${shippingAddress}</li>
             </ul>
@@ -151,12 +219,10 @@ export async function POST(request) {
       }
     }
 
-    // 4. Jika COD, langsung kembalikan sukses tanpa redirect payment gateway
     if (isCOD) {
       return NextResponse.json({ success: true, orderId: order.id });
     }
 
-    // 5. Buat Tautan Pembayaran di Mayar (QRIS, E-Wallet, Virtual Account)
     const mayarBaseUrl = process.env.MAYAR_BASE_URL || 'https://api.mayar.club/hl/v1';
     const siteUrl = process.env.NEXT_PUBLIC_SITE_URL || 'http://localhost:3000';
 
@@ -169,7 +235,7 @@ export async function POST(request) {
       body: JSON.stringify({
         name: customerName || 'Pelanggan Toko Merchandise Marvel',
         email: customerEmail,
-        amount: Number(totalAmount),
+        amount: finalTotalAmount,
         mobile: '081234567890',
         redirectUrl: `${siteUrl}/orders`,
         description: `Pembayaran Pesanan Toko Merchandise Marvel #${order.id.slice(0, 8).toUpperCase()}`,

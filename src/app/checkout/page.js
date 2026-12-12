@@ -58,7 +58,6 @@ export default function CheckoutPage() {
     );
     setCartItems(savedCart);
 
-    // Isi otomatis kode voucher jika pembeli menyalinnya dari strip promo landing page
     try {
       const copiedVoucher = localStorage.getItem('selected_voucher_code');
       if (copiedVoucher) {
@@ -80,8 +79,15 @@ export default function CheckoutPage() {
   }, []);
 
   const handleApplyVoucher = async () => {
+    if (!user) {
+      alert('Silakan login terlebih dahulu untuk menggunakan voucher.');
+      router.push('/login');
+      return;
+    }
+
     const clean = voucherCode.trim().toUpperCase();
     if (!clean) return;
+
     const { data, error } = await supabase
       .from('vouchers')
       .select('*')
@@ -95,25 +101,87 @@ export default function CheckoutPage() {
       return;
     }
 
-    const minPurchase = Number(data.min_purchase ?? data.min_order ?? 0);
-    const currentSubtotal = cartItems.reduce(
-      (sum, item) => sum + Number(item.price) * Number(item.quantity),
-      0
+    // 1. Cek apakah akun sudah pernah memakai atau mengklaim voucher ini sebelumnya (maks. 1x per akun)
+    const [{ data: pastOrders }, { data: existingClaim }] = await Promise.all([
+      supabase
+        .from('orders')
+        .select('id, order_status')
+        .eq('user_id', user.id)
+        .eq('voucher_code', clean),
+      supabase
+        .from('voucher_claims')
+        .select('id, is_used')
+        .eq('user_id', user.id)
+        .eq('voucher_code', clean)
+        .maybeSingle(),
+    ]);
+
+    const hasValidPastOrder = (pastOrders || []).some(
+      (o) => !['Dibatalkan', 'Retur Disetujui'].includes(o.order_status)
     );
 
-    if (minPurchase > 0 && currentSubtotal < minPurchase) {
+    if (hasValidPastOrder || existingClaim?.is_used) {
       alert(
-        `Voucher ${data.code} memerlukan minimal belanja Rp ${minPurchase.toLocaleString('id-ID')}.`
+        `Akun Anda sudah pernah menggunakan voucher ${clean}. Setiap akun hanya memiliki 1 kali kesempatan klaim & pakai.`
       );
       setAppliedVoucher(null);
       return;
     }
 
-    setAppliedVoucher(data);
+    // 2. Cek apakah voucher terikat pada 1 produk tertentu dan produk tersebut ada di keranjang
+    let targetCartItem = null;
+    if (data.product_id) {
+      targetCartItem = cartItems.find((item) => item.id === data.product_id);
+      if (!targetCartItem) {
+        const { data: targetProd } = await supabase
+          .from('products')
+          .select('name')
+          .eq('id', data.product_id)
+          .maybeSingle();
+
+        alert(
+          `Voucher ${clean} hanya dapat digunakan untuk produk: "${
+            targetProd?.name || 'Produk Tertentu'
+          }".`
+        );
+        setAppliedVoucher(null);
+        return;
+      }
+    } else if (cartItems.length > 0) {
+      targetCartItem = cartItems[0];
+    }
+
+    if (!targetCartItem) {
+      alert('Keranjang belanja Anda masih kosong.');
+      return;
+    }
+
+    // Catat 1x klaim akun jika pembeli langsung mengetik kode di checkout
+    if (!existingClaim) {
+      await supabase.from('voucher_claims').insert([
+        {
+          user_id: user.id,
+          voucher_id: data.id,
+          voucher_code: clean,
+          is_used: false,
+        },
+      ]);
+    }
+
+    // Batasi potongan maksimal sebesar harga 1 unit dari 1 produk target saja
+    const rawDiscount = Number(data.discount_amount ?? data.discount_value ?? 0);
+    const cappedSingleProductDiscount = Math.min(rawDiscount, Number(targetCartItem.price || 0));
+
+    setAppliedVoucher({
+      ...data,
+      effective_discount: cappedSingleProductDiscount,
+      target_product_name: targetCartItem.name,
+    });
+
     alert(
-      `Voucher ${data.code} berhasil diterapkan (-Rp ${Number(
-        data.discount_amount ?? data.discount_value ?? 0
-      ).toLocaleString('id-ID')})!`
+      `Voucher ${data.code} berhasil diterapkan untuk 1 unit "${
+        targetCartItem.name
+      }" (-Rp ${cappedSingleProductDiscount.toLocaleString('id-ID')})!`
     );
   };
 
@@ -122,11 +190,10 @@ export default function CheckoutPage() {
     0
   );
   const discountAmount = appliedVoucher
-    ? Number(appliedVoucher.discount_amount ?? appliedVoucher.discount_value ?? 0)
+    ? Number(appliedVoucher.effective_discount ?? appliedVoucher.discount_amount ?? 0)
     : 0;
   const totalAmount = Math.max(0, subtotal + shippingCost - discountAmount);
 
-  // Mengurangi stok size_stocks, color_stocks, dan total stock di Supabase per produk
   const deductVariantStocksInSupabase = async (items, initialStockMap = {}) => {
     const groupedByProduct = items.reduce((acc, item) => {
       if (!item?.id) return acc;
@@ -191,7 +258,6 @@ export default function CheckoutPage() {
           : Number(dbProd.stock || 0);
       const currentDbStock = Number(dbProd.stock || 0);
 
-      // Cegah pengurangan ganda jika endpoint /api/checkout sudah mengurangi kolom stock utama
       const fallbackPlainStock =
         currentDbStock < beforeCheckoutStock
           ? Math.max(0, currentDbStock)
@@ -230,7 +296,6 @@ export default function CheckoutPage() {
 
     setLoading(true);
     try {
-      // Pastikan akun login (termasuk Google OAuth) sudah terdaftar di tabel profiles
       await supabase.from('profiles').upsert(
         {
           id: user.id,
@@ -245,7 +310,6 @@ export default function CheckoutPage() {
         { onConflict: 'id', ignoreDuplicates: true }
       );
 
-      // Ambil snapshot stok awal sebelum API checkout dipanggil
       const uniqueIds = [...new Set(cartItems.map((it) => it.id).filter(Boolean))];
       const initialStockMap = {};
       if (uniqueIds.length > 0) {
@@ -281,7 +345,6 @@ export default function CheckoutPage() {
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Gagal memproses checkout');
 
-      // Kurangi stok size_stocks, color_stocks, dan total stock di Supabase
       await deductVariantStocksInSupabase(cartItems, initialStockMap);
 
       localStorage.removeItem('cart');
@@ -319,7 +382,6 @@ export default function CheckoutPage() {
           onSubmit={handleCheckoutSubmit}
           className="bg-white/95 backdrop-blur-md rounded-3xl p-6 sm:p-8 shadow-xl border border-stone-200/90 space-y-6"
         >
-          {/* Ringkasan Produk & Varian yang Dipesan */}
           {cartItems.length > 0 && (
             <div className="space-y-3">
               <h2 className="text-xs font-extrabold uppercase tracking-wider text-neutral-900 flex items-center gap-2">
@@ -383,7 +445,6 @@ export default function CheckoutPage() {
             </div>
           )}
 
-          {/* Data Penerima & Pin Peta */}
           <div className="space-y-4 pt-3 border-t border-stone-200/80">
             <h2 className="text-xs font-extrabold uppercase tracking-wider text-neutral-900 flex items-center gap-2">
               <MapPin className="w-4 h-4 text-blue-600" /> Titik Pin Peta &amp; Alamat Penerima
@@ -442,7 +503,6 @@ export default function CheckoutPage() {
             </div>
           </div>
 
-          {/* Kurir & Pembayaran */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-3 border-t border-stone-200/80">
             <div>
               <label className="text-xs font-bold uppercase tracking-wider text-neutral-900 flex items-center gap-1.5 mb-2">
@@ -476,10 +536,9 @@ export default function CheckoutPage() {
             </div>
           </div>
 
-          {/* Kode Voucher Promo */}
           <div className="pt-3 border-t border-stone-200/80">
             <label className="text-xs font-bold uppercase tracking-wider text-neutral-900 flex items-center gap-1.5 mb-2">
-              <Ticket className="w-4 h-4 text-purple-600" /> Kode Voucher Promo
+              <Ticket className="w-4 h-4 text-purple-600" /> Kode Voucher Promo (1x/Akun • 1 Produk)
             </label>
             <div className="flex gap-2">
               <input
@@ -499,7 +558,6 @@ export default function CheckoutPage() {
             </div>
           </div>
 
-          {/* Ringkasan Tagihan */}
           <div className="pt-4 border-t border-stone-200/80 space-y-2 text-sm">
             <div className="flex justify-between text-neutral-600">
               <span>
@@ -517,7 +575,9 @@ export default function CheckoutPage() {
             </div>
             {appliedVoucher && (
               <div className="flex justify-between text-emerald-700 font-semibold">
-                <span>Diskon Voucher ({appliedVoucher.code})</span>
+                <span>
+                  Diskon Voucher ({appliedVoucher.code} — 1 unit {appliedVoucher.target_product_name})
+                </span>
                 <span>-Rp {discountAmount.toLocaleString('id-ID')}</span>
               </div>
             )}
