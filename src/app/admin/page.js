@@ -7,6 +7,7 @@ import AdminSidebar from '@/components/admin/AdminSidebar';
 import KpiCards from '@/components/admin/KpiCards';
 import ProductsTab from '@/components/admin/ProductsTab';
 import OrdersTab from '@/components/admin/OrdersTab';
+import OrdersTrackingTab from '@/components/admin/OrdersTrackingTab';
 import VouchersTab from '@/components/admin/VouchersTab';
 import ProductFormModal from '@/components/admin/ProductFormModal';
 
@@ -205,7 +206,10 @@ export default function AdminPage() {
           )}
 
           {activeTab === 'orders' && (
-            <OrdersTab orders={orders} onReload={loadAdminData} />
+            <div className="space-y-6">
+              <OrdersTrackingTab onReload={loadAdminData} />
+              <OrdersTab orders={orders} onReload={loadAdminData} />
+            </div>
           )}
 
           {activeTab === 'vouchers' && (

@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
 import nodemailer from 'nodemailer';
+import { generateTrackingNumber } from '@/utils/shippingSimulator';
 
 const supabase = createClient(
   process.env.NEXT_PUBLIC_SUPABASE_URL,
@@ -15,7 +16,6 @@ export async function POST(request) {
       customerName,
       customerEmail,
       items,
-      totalAmount,
       shippingCourier,
       shippingCost,
       shippingAddress,
@@ -24,6 +24,7 @@ export async function POST(request) {
       paymentMethod,
       voucherCode,
       discountAmount,
+      simulationMode, // Opsional dari checkout demo: 'auto' | 'manual_approval' | 'store_default'
     } = body;
 
     if (!userId || !items?.length) {
@@ -46,7 +47,7 @@ export async function POST(request) {
     const cleanVoucherCode = voucherCode ? String(voucherCode).trim().toUpperCase() : null;
     let verifiedDiscount = 0;
 
-    // Validasi ketat server-side untuk voucher (1x/akun & khusus 1 unit dari 1 produk target)
+    // Validasi voucher (1x/akun & khusus 1 unit dari 1 produk target)
     if (cleanVoucherCode) {
       const { data: voucherRow, error: voucherErr } = await supabase
         .from('vouchers')
@@ -109,6 +110,57 @@ export async function POST(request) {
       subtotalServer + Number(shippingCost || 0) - verifiedDiscount
     );
 
+    // Tentukan jalur pasca-checkout: 'auto' vs 'manual_approval'
+    let effectiveFulfillmentMode = 'auto';
+    if (simulationMode === 'auto' || simulationMode === 'manual_approval') {
+      effectiveFulfillmentMode = simulationMode;
+    } else {
+      const { data: settingRow } = await supabase
+        .from('store_settings')
+        .select('checkout_fulfillment_mode')
+        .eq('id', 'default')
+        .maybeSingle();
+
+      const storeMode = settingRow?.checkout_fulfillment_mode || 'hybrid';
+      if (storeMode === 'manual') {
+        effectiveFulfillmentMode = 'manual_approval';
+      } else if (storeMode === 'auto') {
+        effectiveFulfillmentMode = 'auto';
+      } else {
+        // Hybrid: Pembayaran non-tunai otomatis, COD wajib persetujuan admin
+        effectiveFulfillmentMode = isCOD ? 'manual_approval' : 'auto';
+      }
+    }
+
+    const nowIso = new Date().toISOString();
+    const isAutoMode = effectiveFulfillmentMode === 'auto';
+    const generatedResi = isAutoMode
+      ? generateTrackingNumber(shippingCourier)
+      : null;
+
+    const initialHistory = isAutoMode
+      ? [
+          {
+            step: 1,
+            status: 'Dikirim',
+            description: `Pesanan dikonfirmasi otomatis & nomor resi ${generatedResi} diterbitkan sistem (${shippingCourier})`,
+            location: 'Gudang Pusat Surabaya',
+            timestamp: nowIso,
+            source: 'system_auto',
+          },
+        ]
+      : [
+          {
+            step: 0,
+            status: 'Menunggu Persetujuan Admin',
+            description:
+              'Pesanan diterima dan sedang menunggu verifikasi serta penerbitan resi oleh Admin',
+            location: 'Sistem Toko',
+            timestamp: nowIso,
+            source: 'system_pending',
+          },
+        ];
+
     // 1. Simpan pesanan ke tabel orders
     const { data: order, error: orderErr } = await supabase
       .from('orders')
@@ -123,7 +175,12 @@ export async function POST(request) {
           shipping_lng: shippingLng || 112.7521,
           payment_method: paymentMethod,
           payment_status: isCOD ? 'cod' : 'pending',
-          order_status: isCOD ? 'Diproses' : 'Menunggu Pembayaran',
+          order_status: isAutoMode ? 'Dikirim' : 'Menunggu Persetujuan Admin',
+          fulfillment_mode: effectiveFulfillmentMode,
+          approval_status: isAutoMode ? 'approved' : 'pending_approval',
+          tracking_number: generatedResi,
+          tracking_history: initialHistory,
+          shipped_at: isAutoMode ? nowIso : null,
           voucher_code: cleanVoucherCode,
           discount_amount: verifiedDiscount,
         },
@@ -133,14 +190,13 @@ export async function POST(request) {
 
     if (orderErr) throw new Error(orderErr.message);
 
-    // Tandai 1x klaim akun sebagai sudah terpakai
     if (cleanVoucherCode) {
       await supabase.from('voucher_claims').upsert(
         {
           user_id: userId,
           voucher_code: cleanVoucherCode,
           is_used: true,
-          used_at: new Date().toISOString(),
+          used_at: nowIso,
         },
         { onConflict: 'user_id,voucher_code' }
       );
@@ -181,7 +237,7 @@ export async function POST(request) {
       }
     }
 
-    // 3. Kirim Email Notifikasi Pesanan Dibuat via Gmail SMTP
+    // 3. Kirim Email Notifikasi sesuai jalur (Otomatis langsung dapat Resi vs Manual menunggu persetujuan)
     if (process.env.EMAIL_USER && process.env.EMAIL_PASS && customerEmail) {
       try {
         const transporter = nodemailer.createTransport({
@@ -195,23 +251,26 @@ export async function POST(request) {
         await transporter.sendMail({
           from: `"Toko Merchandise Marvel" <${process.env.EMAIL_USER}>`,
           to: customerEmail,
-          subject: `Konfirmasi Pesanan #${order.id.slice(0, 8).toUpperCase()} - Toko Merchandise Marvel`,
+          subject: isAutoMode
+            ? `Resi Terbit #${order.id.slice(0, 8).toUpperCase()} (${generatedResi}) - Toko Merchandise Marvel`
+            : `Pesanan Menunggu Persetujuan #${order.id.slice(0, 8).toUpperCase()} - Toko Merchandise Marvel`,
           html: `
             <h3>Halo ${customerName || 'Pelanggan'},</h3>
-            <p>Pesanan Anda telah berhasil dicatat dengan rincian berikut:</p>
+            <p>${
+              isAutoMode
+                ? `Pesanan Anda langsung diproses otomatis dan nomor resi <strong>${generatedResi}</strong> telah diterbitkan.`
+                : 'Pesanan Anda telah kami terima dan saat ini sedang menunggu persetujuan serta penerbitan nomor resi dari Admin.'
+            }</p>
             <ul>
               <li><strong>ID Pesanan:</strong> #${order.id.slice(0, 8).toUpperCase()}</li>
-              <li><strong>Total Tagihan:</strong> Rp ${finalTotalAmount.toLocaleString('id-ID')}${
-            cleanVoucherCode
-              ? ` (Termasuk diskon voucher <strong>${cleanVoucherCode}</strong> -Rp ${verifiedDiscount.toLocaleString('id-ID')})`
-              : ''
-          }</li>
-              <li><strong>Metode Pembayaran:</strong> ${paymentMethod}</li>
-              <li><strong>Kurir & Alamat:</strong> ${shippingCourier} - ${shippingAddress}</li>
+              <li><strong>Nomor Resi (${shippingCourier}):</strong> ${
+                generatedResi || 'Menunggu Persetujuan Admin'
+              }</li>
+              <li><strong>Total Tagihan:</strong> Rp ${finalTotalAmount.toLocaleString('id-ID')}</li>
+              <li><strong>Alamat:</strong> ${shippingAddress}</li>
             </ul>
             <p><strong>Produk Dipesan:</strong></p>
             <ul>${emailItemLines.join('')}</ul>
-            <p>Pantau status pesanan Anda melalui menu <strong>Pesanan</strong> di aplikasi Toko Merchandise Marvel.</p>
           `,
         });
       } catch (mailErr) {
@@ -220,7 +279,12 @@ export async function POST(request) {
     }
 
     if (isCOD) {
-      return NextResponse.json({ success: true, orderId: order.id });
+      return NextResponse.json({
+        success: true,
+        orderId: order.id,
+        fulfillmentMode: effectiveFulfillmentMode,
+        trackingNumber: generatedResi,
+      });
     }
 
     const mayarBaseUrl = process.env.MAYAR_BASE_URL || 'https://api.mayar.club/hl/v1';
@@ -264,6 +328,8 @@ export async function POST(request) {
     return NextResponse.json({
       success: true,
       orderId: order.id,
+      fulfillmentMode: effectiveFulfillmentMode,
+      trackingNumber: generatedResi,
       paymentUrl,
     });
   } catch (err) {

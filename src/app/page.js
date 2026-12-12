@@ -122,7 +122,6 @@ export default function HomePage() {
     alert(`"${product.name}" ditambahkan ke keranjang!`);
   };
 
-  // Daftar pakaian untuk rak gantung atas (mengikuti filter atas)
   const apparelProducts = useMemo(() => {
     let list = products.filter((p) => isApparelProduct(p));
 
@@ -191,7 +190,6 @@ export default function HomePage() {
     return list;
   }, [products, searchQuery, selectedCategory, sortBy]);
 
-  // Daftar aksesoris Marvel untuk display balok bertingkat bawah (punya filter mandiri di bawah)
   const accessoryProducts = useMemo(() => {
     let list = products.filter((p) => !isApparelProduct(p));
 

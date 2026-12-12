@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react';
 import { supabase } from '@/lib/supabase';
 import Link from 'next/link';
 import TrackingRouteMap from '@/components/TrackingRouteMap';
+import OrderTrackingTimeline from '@/components/OrderTrackingTimeline';
 import {
   Truck,
   CheckCircle2,
@@ -33,7 +34,6 @@ const ID_MONTH_MAP = {
   des: 11,
 };
 
-// Konversi timestamp UTC dari Supabase ke waktu lokal WIB (Asia/Jakarta)
 const formatWaktuWIB = (dateInput) => {
   if (!dateInput) return '-';
 
@@ -71,7 +71,6 @@ const formatWaktuWIB = (dateInput) => {
   return `${tanggal}, ${jam} WIB`;
 };
 
-// Konversi waktu pada timeline tracking (termasuk string UTC dari API Vercel & label "Estimasi ...") ke WIB
 const formatStepTimeWIB = (rawTime) => {
   if (!rawTime) return '-';
   const str = String(rawTime).trim();
@@ -131,8 +130,11 @@ export default function OrdersPage() {
   useEffect(() => {
     const activeOrders = orders.filter(
       (o) =>
+        o.approval_status !== 'pending_approval' &&
         (o.payment_status === 'paid' || o.payment_status === 'cod') &&
-        !['Selesai', 'Retur', 'Retur Disetujui'].includes(o.order_status)
+        !['Selesai', 'Terkirim', 'Dibatalkan', 'Retur', 'Retur Disetujui'].includes(
+          o.order_status
+        )
     );
 
     if (activeOrders.length === 0) return;
@@ -185,8 +187,11 @@ export default function OrdersPage() {
     const ordersToSync = syncActiveOnLoad
       ? orderList.filter(
           (o) =>
+            o.approval_status !== 'pending_approval' &&
             (o.payment_status === 'paid' || o.payment_status === 'cod') &&
-            !['Selesai', 'Retur', 'Retur Disetujui'].includes(o.order_status)
+            !['Selesai', 'Terkirim', 'Dibatalkan', 'Retur', 'Retur Disetujui'].includes(
+              o.order_status
+            )
         )
       : [];
 
@@ -358,172 +363,188 @@ export default function OrdersPage() {
           </div>
         ) : (
           <div className="space-y-5">
-            {orders.map((order) => (
-              <div
-                key={order.id}
-                className="bg-white/95 backdrop-blur-md p-6 sm:p-7 rounded-3xl shadow-xl border border-stone-200/90 space-y-4"
-              >
-                {/* Baris Atas Kartu */}
-                <div className="flex flex-wrap justify-between items-start gap-2 border-b border-stone-200/80 pb-3.5">
-                  <div>
-                    <p className="text-xs font-mono font-bold tracking-wider text-neutral-800 uppercase">
-                      ID PESANAN: #{order.id.slice(0, 8).toUpperCase()}
-                    </p>
-                    <p className="text-xs text-stone-500 mt-0.5">
-                      {formatWaktuWIB(order.created_at)}
-                    </p>
-                  </div>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span
-                      className={`px-3 py-1 rounded-full text-[11px] font-bold ${
-                        order.payment_status === 'paid'
-                          ? 'bg-emerald-50 text-emerald-700 border border-emerald-200/70'
-                          : order.payment_status === 'cod'
-                          ? 'bg-amber-50 text-amber-700 border border-amber-200/70'
-                          : 'bg-stone-100 text-stone-700'
-                      }`}
-                    >
-                      Bayar: {order.payment_status.toUpperCase()} ({order.payment_method})
-                    </span>
-                    <span
-                      className={`px-3 py-1 rounded-full text-[11px] font-bold border ${
-                        order.order_status === 'Retur'
-                          ? 'bg-red-50 text-red-700 border-red-200/80'
-                          : order.order_status === 'Retur Disetujui'
-                          ? 'bg-emerald-50 text-emerald-700 border-emerald-200/80'
-                          : 'bg-blue-50 text-blue-700 border-blue-200/70'
-                      }`}
-                    >
-                      {order.order_status}
-                    </span>
-                  </div>
-                </div>
+            {orders.map((order) => {
+              const isPendingApproval = order.approval_status === 'pending_approval';
 
-                {/* Daftar Item */}
-                {order.order_items?.length > 0 && (
-                  <div className="space-y-2.5">
-                    {order.order_items.map((item) => (
-                      <div key={item.id} className="flex items-center justify-between gap-3 text-sm">
-                        <div className="flex items-center gap-3">
-                          <div className="w-12 h-14 rounded-xl bg-[#EAE8E4]/70 border border-stone-200/80 p-1.5 flex items-center justify-center shrink-0">
-                            <img
-                              src={item.products?.image_url}
-                              alt={item.products?.name}
-                              className="w-full h-full object-contain"
-                            />
-                          </div>
-                          <div className="space-y-1">
-                            <p className="font-bold text-neutral-900 text-xs sm:text-sm">
-                              {item.products?.name}
-                            </p>
-                            {item.variant_label && (
-                              <span className="inline-block text-[10px] font-bold bg-stone-100 border border-stone-300/80 text-neutral-800 px-2.5 py-0.5 rounded-full">
-                                Varian: {item.variant_label}
-                              </span>
-                            )}
-                            <p className="text-xs text-stone-500">
-                              {item.quantity} x Rp {Number(item.price).toLocaleString('id-ID')}
-                            </p>
-                          </div>
-                        </div>
-
-                        {order.order_status === 'Selesai' && (
-                          <button
-                            onClick={() =>
-                              setReviewTarget({
-                                productId: item.product_id,
-                                productName: item.products?.name,
-                              })
-                            }
-                            className="bg-amber-50 text-amber-700 border border-amber-200 px-3.5 py-1.5 rounded-full text-xs font-bold flex items-center gap-1 hover:bg-amber-100 transition"
-                          >
-                            <Star className="w-3.5 h-3.5 fill-amber-500 text-amber-500" /> Beri Ulasan
-                          </button>
-                        )}
-                      </div>
-                    ))}
-                  </div>
-                )}
-
-                {/* Info Status Pengajuan Retur (jika pembeli sudah mengajukan retur) */}
-                {order.return_reason && (
-                  <div className="bg-red-50/80 border border-red-200/80 rounded-2xl p-3.5 text-xs space-y-1">
-                    <p className="font-bold text-red-800">
-                      Status Retur:{' '}
-                      {order.order_status === 'Retur Disetujui'
-                        ? 'Disetujui Admin (Silakan hubungi CS untuk proses pengembalian)'
-                        : 'Sedang Ditinjau Admin'}
-                    </p>
-                    <p className="text-red-700">Alasan: {order.return_reason}</p>
-                  </div>
-                )}
-
-                {/* Kotak Rincian Logistik & Resi */}
-                <div className="bg-[#EAE8E4]/55 rounded-2xl p-4 border border-stone-200/70 space-y-1.5 text-xs">
-                  <p className="text-neutral-800 font-medium">
-                    <span className="font-bold">Kurir:</span> {order.shipping_courier} •{' '}
-                    <span className="font-bold">No. Resi:</span>{' '}
-                    <span className="font-mono font-extrabold text-blue-700">
-                      {order.tracking_number || 'Menunggu pengiriman'}
-                    </span>
-                  </p>
-                  <p className="text-stone-600 leading-relaxed">
-                    Alamat: {order.shipping_address}
-                  </p>
-                </div>
-
-                {/* Baris Bawah Kartu (Total & Tombol Aksi Kapsul) */}
-                <div className="flex flex-wrap justify-between items-center gap-3 pt-1">
-                  <div>
-                    <p className="text-[11px] text-stone-500 font-medium">Total Pembayaran</p>
-                    <p className="text-lg sm:text-xl font-extrabold text-neutral-950">
-                      Rp {Number(order.total_amount).toLocaleString('id-ID')}
-                    </p>
-                  </div>
-
-                  <div className="flex flex-wrap items-center gap-2">
-                    {order.payment_status === 'pending' && (
-                      <button
-                        onClick={() => handleSimulatePayment(order.id)}
-                        disabled={simulatingId === order.id}
-                        className="bg-amber-500 hover:bg-amber-600 disabled:bg-stone-400 text-white px-4 py-2.5 rounded-full text-xs font-bold tracking-wider uppercase flex items-center gap-1.5 shadow-sm transition"
+              return (
+                <div
+                  key={order.id}
+                  className="bg-white/95 backdrop-blur-md p-6 sm:p-7 rounded-3xl shadow-xl border border-stone-200/90 space-y-4"
+                >
+                  {/* Baris Atas Kartu */}
+                  <div className="flex flex-wrap justify-between items-start gap-2 border-b border-stone-200/80 pb-3.5">
+                    <div>
+                      <p className="text-xs font-mono font-bold tracking-wider text-neutral-800 uppercase">
+                        ID PESANAN: #{order.id.slice(0, 8).toUpperCase()}
+                      </p>
+                      <p className="text-xs text-stone-500 mt-0.5">
+                        {formatWaktuWIB(order.created_at)}
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span
+                        className={`px-3 py-1 rounded-full text-[11px] font-bold ${
+                          order.payment_status === 'paid'
+                            ? 'bg-emerald-50 text-emerald-700 border border-emerald-200/70'
+                            : order.payment_status === 'cod'
+                            ? 'bg-amber-50 text-amber-700 border border-amber-200/70'
+                            : 'bg-stone-100 text-stone-700'
+                        }`}
                       >
-                        <CreditCard className="w-3.5 h-3.5" />
-                        {simulatingId === order.id ? 'Memproses...' : 'Simulasi Bayar Lunas'}
-                      </button>
-                    )}
+                        Bayar: {order.payment_status.toUpperCase()} ({order.payment_method})
+                      </span>
+                      <span
+                        className={`px-3 py-1 rounded-full text-[11px] font-bold border ${
+                          isPendingApproval
+                            ? 'bg-amber-50 text-amber-800 border-amber-200/80'
+                            : order.order_status === 'Retur'
+                            ? 'bg-red-50 text-red-700 border-red-200/80'
+                            : order.order_status === 'Retur Disetujui'
+                            ? 'bg-emerald-50 text-emerald-700 border-emerald-200/80'
+                            : 'bg-blue-50 text-blue-700 border-blue-200/70'
+                        }`}
+                      >
+                        {order.order_status}
+                      </span>
+                    </div>
+                  </div>
 
-                    <button
-                      onClick={() => handleOpenTracking(order.id)}
-                      disabled={loadingTrack}
-                      className="bg-neutral-950 hover:bg-blue-600 text-white text-xs font-bold tracking-wider uppercase px-5 py-2.5 rounded-full shadow-sm transition inline-flex items-center gap-1.5"
-                    >
-                      <Truck className="w-3.5 h-3.5" />
-                      {loadingTrack ? 'Memuat...' : 'Lacak Paket'}
-                    </button>
-
-                    {['Dikirim', 'Diproses'].includes(order.order_status) &&
-                      order.tracking_number && (
-                        <button
-                          onClick={() => handleConfirmDelivered(order.id)}
-                          className="bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold tracking-wider uppercase px-4 py-2.5 rounded-full shadow-sm transition inline-flex items-center gap-1.5"
+                  {/* Daftar Item */}
+                  {order.order_items?.length > 0 && (
+                    <div className="space-y-2.5">
+                      {order.order_items.map((item) => (
+                        <div
+                          key={item.id}
+                          className="flex items-center justify-between gap-3 text-sm"
                         >
-                          <PackageCheck className="w-3.5 h-3.5" /> Diterima
+                          <div className="flex items-center gap-3">
+                            <div className="w-12 h-14 rounded-xl bg-[#EAE8E4]/70 border border-stone-200/80 p-1.5 flex items-center justify-center shrink-0">
+                              <img
+                                src={item.products?.image_url}
+                                alt={item.products?.name}
+                                className="w-full h-full object-contain"
+                              />
+                            </div>
+                            <div className="space-y-1">
+                              <p className="font-bold text-neutral-900 text-xs sm:text-sm">
+                                {item.products?.name}
+                              </p>
+                              {item.variant_label && (
+                                <span className="inline-block text-[10px] font-bold bg-stone-100 border border-stone-300/80 text-neutral-800 px-2.5 py-0.5 rounded-full">
+                                  Varian: {item.variant_label}
+                                </span>
+                              )}
+                              <p className="text-xs text-stone-500">
+                                {item.quantity} x Rp {Number(item.price).toLocaleString('id-ID')}
+                              </p>
+                            </div>
+                          </div>
+
+                          {order.order_status === 'Selesai' && (
+                            <button
+                              onClick={() =>
+                                setReviewTarget({
+                                  productId: item.product_id,
+                                  productName: item.products?.name,
+                                })
+                              }
+                              className="bg-amber-50 text-amber-700 border border-amber-200 px-3.5 py-1.5 rounded-full text-xs font-bold flex items-center gap-1 hover:bg-amber-100 transition"
+                            >
+                              <Star className="w-3.5 h-3.5 fill-amber-500 text-amber-500" /> Beri Ulasan
+                            </button>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  {/* Info Status Pengajuan Retur */}
+                  {order.return_reason && (
+                    <div className="bg-red-50/80 border border-red-200/80 rounded-2xl p-3.5 text-xs space-y-1">
+                      <p className="font-bold text-red-800">
+                        Status Retur:{' '}
+                        {order.order_status === 'Retur Disetujui'
+                          ? 'Disetujui Admin (Silakan hubungi CS untuk proses pengembalian)'
+                          : 'Sedang Ditinjau Admin'}
+                      </p>
+                      <p className="text-red-700">Alasan: {order.return_reason}</p>
+                    </div>
+                  )}
+
+                  {/* Kotak Rincian Logistik & Resi */}
+                  <div className="bg-[#EAE8E4]/55 rounded-2xl p-4 border border-stone-200/70 space-y-1.5 text-xs">
+                    <p className="text-neutral-800 font-medium">
+                      <span className="font-bold">Kurir:</span> {order.shipping_courier} •{' '}
+                      <span className="font-bold">No. Resi:</span>{' '}
+                      <span className="font-mono font-extrabold text-blue-700">
+                        {order.tracking_number || 'Menunggu persetujuan & resi Admin'}
+                      </span>
+                    </p>
+                    <p className="text-stone-600 leading-relaxed">
+                      Alamat: {order.shipping_address}
+                    </p>
+                  </div>
+
+                  {/* Baris Bawah Kartu (Total & Tombol Aksi Kapsul) */}
+                  <div className="flex flex-wrap justify-between items-center gap-3 pt-1">
+                    <div>
+                      <p className="text-[11px] text-stone-500 font-medium">Total Pembayaran</p>
+                      <p className="text-lg sm:text-xl font-extrabold text-neutral-950">
+                        Rp {Number(order.total_amount).toLocaleString('id-ID')}
+                      </p>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      {order.payment_status === 'pending' && (
+                        <button
+                          onClick={() => handleSimulatePayment(order.id)}
+                          disabled={simulatingId === order.id}
+                          className="bg-amber-500 hover:bg-amber-600 disabled:bg-stone-400 text-white px-4 py-2.5 rounded-full text-xs font-bold tracking-wider uppercase flex items-center gap-1.5 shadow-sm transition"
+                        >
+                          <CreditCard className="w-3.5 h-3.5" />
+                          {simulatingId === order.id ? 'Memproses...' : 'Simulasi Bayar Lunas'}
                         </button>
                       )}
 
-                    {order.order_status === 'Selesai' && (
-                      <button
-                        onClick={() => setReturnTarget(order.id)}
-                        className="bg-white hover:bg-red-50 text-red-600 border border-red-200 text-xs font-bold tracking-wider uppercase px-4 py-2.5 rounded-full transition inline-flex items-center gap-1.5"
-                      >
-                        <RotateCcw className="w-3.5 h-3.5" /> Ajukan Retur
-                      </button>
-                    )}
+                      {!isPendingApproval && order.tracking_number && (
+                        <button
+                          onClick={() => handleOpenTracking(order.id)}
+                          disabled={loadingTrack}
+                          className="bg-neutral-950 hover:bg-blue-600 text-white text-xs font-bold tracking-wider uppercase px-5 py-2.5 rounded-full shadow-sm transition inline-flex items-center gap-1.5"
+                        >
+                          <Truck className="w-3.5 h-3.5" />
+                          {loadingTrack ? 'Memuat...' : 'Lacak Paket'}
+                        </button>
+                      )}
+
+                      {!isPendingApproval &&
+                        ['Dikirim', 'Diproses'].includes(order.order_status) &&
+                        order.tracking_number && (
+                          <button
+                            onClick={() => handleConfirmDelivered(order.id)}
+                            className="bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold tracking-wider uppercase px-4 py-2.5 rounded-full shadow-sm transition inline-flex items-center gap-1.5"
+                          >
+                            <PackageCheck className="w-3.5 h-3.5" /> Diterima
+                          </button>
+                        )}
+
+                      {(order.order_status === 'Selesai' ||
+                        order.order_status === 'Terkirim') && (
+                        <button
+                          onClick={() => setReturnTarget(order.id)}
+                          className="bg-white hover:bg-red-50 text-red-600 border border-red-200 text-xs font-bold tracking-wider uppercase px-4 py-2.5 rounded-full transition inline-flex items-center gap-1.5"
+                        >
+                          <RotateCcw className="w-3.5 h-3.5" /> Ajukan Retur
+                        </button>
+                      )}
+                    </div>
                   </div>
+
+                  {/* Linimasa Pelacakan Otomatis & Persetujuan Manual Admin */}
+                  <OrderTrackingTimeline order={order} />
                 </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         )}
 
