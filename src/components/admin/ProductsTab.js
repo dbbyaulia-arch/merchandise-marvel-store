@@ -1,7 +1,7 @@
 'use client';
-import { useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { supabase } from '@/lib/supabase';
-import { Pencil, Trash2, Sparkles, Plus } from 'lucide-react';
+import { Pencil, Trash2, Sparkles, Plus, Ticket } from 'lucide-react';
 import {
   SAMPLE_15_PRODUCTS,
   parseCategoryAndTag,
@@ -16,6 +16,57 @@ export default function ProductsTab({
   onReload,
 }) {
   const [seeding, setSeeding] = useState(false);
+  const [orders, setOrders] = useState([]);
+  const [orderItems, setOrderItems] = useState([]);
+
+  useEffect(() => {
+    let isMounted = true;
+
+    const loadSalesMetrics = async () => {
+      const [ordRes, itemRes] = await Promise.all([
+        supabase.from('orders').select('*'),
+        supabase.from('order_items').select('*'),
+      ]);
+
+      if (!isMounted) return;
+      if (ordRes.data) setOrders(ordRes.data);
+      if (itemRes.data) setOrderItems(itemRes.data);
+    };
+
+    loadSalesMetrics();
+
+    return () => {
+      isMounted = false;
+    };
+  }, [totalProductCount, filteredProducts.length]);
+
+  const salesStatsByProduct = useMemo(() => {
+    const validOrders = orders.filter(
+      (o) => !['Dibatalkan', 'Retur Disetujui'].includes(o.order_status)
+    );
+    const validOrderIds = new Set(validOrders.map((o) => o.id));
+    const voucherOrderIds = new Set(
+      validOrders
+        .filter((o) => o.voucher_code && String(o.voucher_code).trim() !== '')
+        .map((o) => o.id)
+    );
+
+    const stats = {};
+    for (const item of orderItems) {
+      if (!validOrderIds.has(item.order_id)) continue;
+      const pid = item.product_id;
+      if (!stats[pid]) {
+        stats[pid] = { sold: 0, voucherSold: 0 };
+      }
+      const qty = Number(item.quantity || 0);
+      stats[pid].sold += qty;
+      if (voucherOrderIds.has(item.order_id)) {
+        stats[pid].voucherSold += qty;
+      }
+    }
+
+    return stats;
+  }, [orders, orderItems]);
 
   const handleSeed15Products = async () => {
     setSeeding(true);
@@ -85,6 +136,15 @@ export default function ProductsTab({
           const cardSizes = Array.isArray(p.size_stocks) ? p.size_stocks : [];
           const cardColors = Array.isArray(p.color_stocks) ? p.color_stocks : [];
 
+          const prodSales = salesStatsByProduct[p.id] || { sold: 0, voucherSold: 0 };
+          const soldCount = prodSales.sold;
+          const voucherSoldCount = prodSales.voucherSold;
+          const remainingStock = Number(p.stock || 0);
+          const initialStock = Math.max(
+            Number(p.initial_stock ?? remainingStock + soldCount),
+            remainingStock + soldCount
+          );
+
           return (
             <div
               key={p.id}
@@ -119,13 +179,52 @@ export default function ProductsTab({
                 )}
               </div>
 
-              <div className="space-y-1.5">
-                <h3 className="font-semibold text-neutral-950 text-sm line-clamp-1">
-                  {p.name}
-                </h3>
-                <p className="text-neutral-700 font-semibold text-sm">
-                  Rp {Number(p.price).toLocaleString('id-ID')}
-                </p>
+              <div className="space-y-2">
+                <div>
+                  <h3 className="font-semibold text-neutral-950 text-sm line-clamp-1">
+                    {p.name}
+                  </h3>
+                  <p className="text-neutral-700 font-semibold text-sm">
+                    Rp {Number(p.price).toLocaleString('id-ID')}
+                  </p>
+                </div>
+
+                {/* Ringkasan Stok Awal, Terjual & Sisa Stok */}
+                <div className="grid grid-cols-3 gap-1.5 bg-white border border-stone-200/80 rounded-xl p-2 text-center">
+                  <div>
+                    <p className="text-[10px] font-medium text-stone-500">Stok Awal</p>
+                    <p className="text-xs font-extrabold text-neutral-900 mt-0.5">
+                      {initialStock}
+                    </p>
+                  </div>
+                  <div className="border-x border-stone-200/80">
+                    <p className="text-[10px] font-medium text-stone-500">Terjual</p>
+                    <p
+                      className={`text-xs font-extrabold mt-0.5 ${
+                        soldCount > 0 ? 'text-emerald-700' : 'text-stone-600'
+                      }`}
+                    >
+                      {soldCount}
+                    </p>
+                  </div>
+                  <div>
+                    <p className="text-[10px] font-medium text-stone-500">Sisa Stok</p>
+                    <p
+                      className={`text-xs font-extrabold mt-0.5 ${
+                        remainingStock > 0 ? 'text-neutral-950' : 'text-red-600'
+                      }`}
+                    >
+                      {remainingStock}
+                    </p>
+                  </div>
+                </div>
+
+                {voucherSoldCount > 0 && (
+                  <div className="inline-flex items-center gap-1.5 text-[10px] font-bold text-[#9E211F] bg-[#9E211F]/10 border border-[#9E211F]/20 px-2.5 py-1 rounded-lg">
+                    <Ticket className="w-3 h-3 shrink-0" />
+                    <span>{voucherSoldCount} unit dibeli pakai voucher</span>
+                  </div>
+                )}
 
                 {(cardSizes.length > 0 || cardColors.length > 0) && (
                   <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
@@ -155,11 +254,11 @@ export default function ProductsTab({
               </div>
 
               <div className="pt-2 border-t border-stone-200/80 flex items-center justify-between text-xs">
-                <span className="text-stone-600 font-medium">
-                  {p.category} • Stok: <strong className="text-neutral-950">{p.stock}</strong>
+                <span className="text-stone-600 font-medium truncate pr-2">
+                  {p.category}
                 </span>
 
-                <div className="flex items-center gap-1.5">
+                <div className="flex items-center gap-1.5 shrink-0">
                   <button
                     type="button"
                     onClick={() => onOpenEditModal(p)}

@@ -58,6 +58,14 @@ export default function CheckoutPage() {
     );
     setCartItems(savedCart);
 
+    // Isi otomatis kode voucher jika pembeli menyalinnya dari strip promo landing page
+    try {
+      const copiedVoucher = localStorage.getItem('selected_voucher_code');
+      if (copiedVoucher) {
+        setVoucherCode(copiedVoucher.toUpperCase());
+      }
+    } catch {}
+
     const loadUser = async () => {
       const { data } = await supabase.auth.getUser();
       if (data?.user) {
@@ -86,9 +94,26 @@ export default function CheckoutPage() {
       setAppliedVoucher(null);
       return;
     }
+
+    const minPurchase = Number(data.min_purchase ?? data.min_order ?? 0);
+    const currentSubtotal = cartItems.reduce(
+      (sum, item) => sum + Number(item.price) * Number(item.quantity),
+      0
+    );
+
+    if (minPurchase > 0 && currentSubtotal < minPurchase) {
+      alert(
+        `Voucher ${data.code} memerlukan minimal belanja Rp ${minPurchase.toLocaleString('id-ID')}.`
+      );
+      setAppliedVoucher(null);
+      return;
+    }
+
     setAppliedVoucher(data);
     alert(
-      `Voucher ${data.code} berhasil diterapkan (-Rp ${Number(data.discount_amount).toLocaleString('id-ID')})!`
+      `Voucher ${data.code} berhasil diterapkan (-Rp ${Number(
+        data.discount_amount ?? data.discount_value ?? 0
+      ).toLocaleString('id-ID')})!`
     );
   };
 
@@ -96,7 +121,9 @@ export default function CheckoutPage() {
     (sum, item) => sum + Number(item.price) * Number(item.quantity),
     0
   );
-  const discountAmount = appliedVoucher ? Number(appliedVoucher.discount_amount || 0) : 0;
+  const discountAmount = appliedVoucher
+    ? Number(appliedVoucher.discount_amount ?? appliedVoucher.discount_value ?? 0)
+    : 0;
   const totalAmount = Math.max(0, subtotal + shippingCost - discountAmount);
 
   // Mengurangi stok size_stocks, color_stocks, dan total stock di Supabase per produk
@@ -246,6 +273,8 @@ export default function CheckoutPage() {
           shippingLat,
           shippingLng,
           paymentMethod,
+          voucherCode: appliedVoucher ? appliedVoucher.code : null,
+          discountAmount,
         }),
       });
 
@@ -257,6 +286,7 @@ export default function CheckoutPage() {
 
       localStorage.removeItem('cart');
       localStorage.removeItem('tokokita_cart');
+      localStorage.removeItem('selected_voucher_code');
       window.dispatchEvent(new Event('cart-updated'));
 
       if (data.paymentUrl) {

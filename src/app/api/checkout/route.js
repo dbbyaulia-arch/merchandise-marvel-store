@@ -22,6 +22,8 @@ export async function POST(request) {
       shippingLat,
       shippingLng,
       paymentMethod,
+      voucherCode,
+      discountAmount,
     } = body;
 
     if (!userId || !items?.length) {
@@ -30,6 +32,14 @@ export async function POST(request) {
         { status: 400 }
       );
     }
+
+    const resolvedVoucherCode = (voucherCode || body.voucher_code || '')
+      .toString()
+      .trim()
+      .toUpperCase() || null;
+    const resolvedDiscountAmount = Number(
+      discountAmount ?? body.discount_amount ?? 0
+    );
 
     // 0. Pastikan akun pembeli tercatat di tabel profiles sebelum membuat pesanan
     await supabase.from('profiles').upsert(
@@ -43,7 +53,7 @@ export async function POST(request) {
 
     const isCOD = paymentMethod === 'COD';
 
-    // 1. Simpan pesanan beserta titik koordinat pin peta ke tabel orders
+    // 1. Simpan pesanan beserta titik koordinat pin peta & kode voucher ke tabel orders
     const { data: order, error: orderErr } = await supabase
       .from('orders')
       .insert([
@@ -58,6 +68,8 @@ export async function POST(request) {
           payment_method: paymentMethod,
           payment_status: isCOD ? 'cod' : 'pending',
           order_status: isCOD ? 'Diproses' : 'Menunggu Pembayaran',
+          voucher_code: resolvedVoucherCode,
+          discount_amount: resolvedDiscountAmount,
         },
       ])
       .select()
@@ -111,6 +123,10 @@ export async function POST(request) {
           },
         });
 
+        const voucherEmailLine = resolvedVoucherCode
+          ? `<li><strong>Voucher Promo:</strong> ${resolvedVoucherCode} (-Rp ${resolvedDiscountAmount.toLocaleString('id-ID')})</li>`
+          : '';
+
         await transporter.sendMail({
           from: `"Toko Merchandise Marvel" <${process.env.EMAIL_USER}>`,
           to: customerEmail,
@@ -120,6 +136,7 @@ export async function POST(request) {
             <p>Pesanan Anda telah berhasil dicatat dengan rincian berikut:</p>
             <ul>
               <li><strong>ID Pesanan:</strong> #${order.id.slice(0, 8).toUpperCase()}</li>
+              ${voucherEmailLine}
               <li><strong>Total Tagihan:</strong> Rp ${Number(totalAmount).toLocaleString('id-ID')}</li>
               <li><strong>Metode Pembayaran:</strong> ${paymentMethod}</li>
               <li><strong>Kurir & Alamat:</strong> ${shippingCourier} - ${shippingAddress}</li>
