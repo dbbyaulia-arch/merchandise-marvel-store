@@ -5,8 +5,8 @@ import { supabase } from '@/lib/supabase';
 import ClosetHangerRail from '@/components/ClosetHangerRail';
 import AccessoryPlinthDisplay from '@/components/AccessoryPlinthDisplay';
 import TactileFilterRoller from '@/components/TactileFilterRoller';
-import { Search, Heart } from 'lucide-react';
 import VoucherStrip from '@/components/VoucherStrip';
+import { Search, Heart } from 'lucide-react';
 
 const APPAREL_KEYWORDS = [
   'kaos',
@@ -253,12 +253,15 @@ export default function HomePage() {
             Menyiapkan Rak Showroom...
           </div>
         ) : (
-          <ClosetHangerRail
-            products={apparelProducts}
-            wishlist={wishlist}
-            onToggleWishlist={handleToggleWishlist}
-            onAddToCart={handleAddToCart}
-          />
+          <>
+            <ClosetHangerRail
+              products={apparelProducts}
+              wishlist={wishlist}
+              onToggleWishlist={handleToggleWishlist}
+              onAddToCart={handleAddToCart}
+            />
+            <VoucherStrip />
+          </>
         )}
       </div>
 
@@ -271,7 +274,6 @@ export default function HomePage() {
           onAddToCart={handleAddToCart}
         />
       )}
-      <VoucherStrip />
     </div>
   );
 }

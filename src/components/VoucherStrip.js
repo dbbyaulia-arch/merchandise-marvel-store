@@ -15,9 +15,16 @@ function formatRupiahShort(amount) {
 }
 
 function getDiscountHeadline(voucher) {
-  const type = String(voucher.discount_type || voucher.type || '').toLowerCase();
+  const type = String(
+    voucher.discount_type || voucher.type || voucher.tipe || ''
+  ).toLowerCase();
   const value = Number(
-    voucher.discount_value ?? voucher.discount_amount ?? voucher.amount ?? 0
+    voucher.discount_value ??
+      voucher.discount_amount ??
+      voucher.discount ??
+      voucher.nominal ??
+      voucher.amount ??
+      0
   );
 
   if (type.includes('shipping') || type.includes('ongkir')) {
@@ -38,17 +45,21 @@ export default function VoucherStrip() {
 
   useEffect(() => {
     const fetchActiveVouchers = async () => {
-      const { data, error } = await supabase
-        .from('vouchers')
-        .select('*')
-        .order('created_at', { ascending: false });
+      const { data, error } = await supabase.from('vouchers').select('*');
 
-      if (error || !data) return;
+      if (error) {
+        console.error('Gagal memuat voucher landing page:', error.message);
+        return;
+      }
+
+      if (!data || data.length === 0) return;
 
       const now = new Date();
       const validVouchers = data.filter((v) => {
-        if (v.is_active === false) return false;
-        const expiry = v.expires_at || v.valid_until || v.expired_at;
+        const rawCode = v.code || v.voucher_code || v.kode;
+        if (!rawCode) return false;
+        if (v.is_active === false || v.active === false) return false;
+        const expiry = v.expires_at || v.valid_until || v.expired_at || v.end_date;
         if (expiry && new Date(expiry) < now) return false;
         if (
           v.usage_limit !== null &&
@@ -81,7 +92,6 @@ export default function VoucherStrip() {
       document.body.removeChild(tempInput);
     }
 
-    // Simpan ke localStorage agar siap dipakai otomatis saat pembeli masuk ke /checkout
     try {
       localStorage.setItem('selected_voucher_code', cleanCode);
     } catch {}
@@ -92,15 +102,20 @@ export default function VoucherStrip() {
     }, 2500);
   };
 
-  // Sembunyikan strip secara otomatis jika belum ada voucher aktif di Admin
   if (vouchers.length === 0) return null;
 
   const visibleVouchers = vouchers.slice(0, 3);
 
   const renderTicketCard = (voucher, index, isModal = false) => {
-    const code = String(voucher.code || '').trim().toUpperCase();
+    const code = String(voucher.code || voucher.voucher_code || voucher.kode || '')
+      .trim()
+      .toUpperCase();
     const minPurchase = Number(
-      voucher.min_purchase ?? voucher.min_order ?? voucher.minimum_purchase ?? 0
+      voucher.min_purchase ??
+        voucher.min_order ??
+        voucher.minimum_purchase ??
+        voucher.min_belanja ??
+        0
     );
     const isCopied = copiedCode === code;
     const isFeatured =
@@ -110,7 +125,7 @@ export default function VoucherStrip() {
       <div
         key={voucher.id || code}
         className={`relative bg-white/95 hover:bg-white border border-stone-200/90 rounded-2xl shadow-2xs transition flex items-stretch justify-between ${
-          isModal ? 'w-full' : 'min-w-[265px] flex-1'
+          isModal ? 'w-full' : 'min-w-[260px] flex-1'
         }`}
       >
         {isFeatured && (
@@ -119,8 +134,7 @@ export default function VoucherStrip() {
           </span>
         )}
 
-        {/* Bagian Kiri: Nominal Diskon & Syarat */}
-        <div className="px-3.5 py-3 flex flex-col justify-center min-w-0">
+        <div className="px-3.5 py-2.5 flex flex-col justify-center min-w-0">
           <p className="text-xs sm:text-[13px] font-extrabold text-neutral-950 tracking-tight truncate">
             {getDiscountHeadline(voucher)}
           </p>
@@ -131,7 +145,6 @@ export default function VoucherStrip() {
           </p>
         </div>
 
-        {/* Garis Sobek Tiket Vertikal + Takik Atas Bawah */}
         <div className="relative flex items-center">
           <div className="h-[72%] border-l border-dashed border-stone-300" />
           <span
@@ -144,8 +157,7 @@ export default function VoucherStrip() {
           />
         </div>
 
-        {/* Bagian Kanan: Kode Promo & Tombol Salin */}
-        <div className="px-3 py-2.5 flex flex-col items-center justify-center gap-1.5 shrink-0">
+        <div className="px-3 py-2 flex flex-col items-center justify-center gap-1 shrink-0">
           <span className="font-mono text-[11px] font-bold tracking-wider text-neutral-900 bg-stone-100 border border-stone-200/80 px-2.5 py-0.5 rounded-md">
             {code}
           </span>
@@ -177,10 +189,9 @@ export default function VoucherStrip() {
     <>
       <section
         aria-label="Voucher Promo Aktif"
-        className="relative z-20 max-w-5xl mx-auto px-4 sm:px-6 mt-4 mb-6"
+        className="relative z-30 max-w-5xl w-full mx-auto px-6 sm:px-16 lg:px-20 -mt-2 mb-5"
       >
-        <div className="bg-[#F3F0EA]/80 backdrop-blur-xl border border-white/85 rounded-3xl p-4 sm:p-5 shadow-[0_18px_45px_rgba(44,39,33,0.10)] space-y-3">
-          {/* Header Strip */}
+        <div className="bg-[#F3F0EA]/85 backdrop-blur-xl border border-white/85 rounded-3xl p-3.5 sm:p-4 shadow-[0_18px_45px_rgba(44,39,33,0.10)] space-y-2.5">
           <div className="flex items-center justify-between gap-2">
             <div className="inline-flex items-center gap-2">
               <span className="w-5 h-5 rounded-md bg-[#9E211F] text-white flex items-center justify-center shrink-0">
@@ -202,7 +213,6 @@ export default function VoucherStrip() {
             )}
           </div>
 
-          {/* Baris Kartu Tiket */}
           <div className="flex items-center gap-3 overflow-x-auto pb-1 pt-1.5 scrollbar-none">
             {visibleVouchers.map((voucher, idx) => renderTicketCard(voucher, idx, false))}
 
@@ -220,7 +230,6 @@ export default function VoucherStrip() {
         </div>
       </section>
 
-      {/* Modal Daftar Semua Voucher Aktif */}
       {showAllModal && (
         <div className="fixed inset-0 z-50 bg-black/45 backdrop-blur-xs flex items-center justify-center p-4">
           <div className="w-full max-w-md bg-[#F6F4EF] border border-white rounded-3xl p-5 sm:p-6 shadow-2xl space-y-4">
