@@ -73,7 +73,20 @@ export async function POST(request) {
       return NextResponse.json({ error: 'Pesanan tidak ditemukan' }, { status: 404 });
     }
 
-    // Jika pesanan sudah PAID atau COD tetapi resi belum ada, terbitkan otomatis sekarang
+    // Jangan jalankan pelacakan otomatis jika pesanan masih menunggu persetujuan Admin
+    if (order.approval_status === 'pending_approval' || order.approval_status === 'rejected') {
+      return NextResponse.json(
+        {
+          error:
+            order.approval_status === 'pending_approval'
+              ? 'Pesanan masih menunggu persetujuan dan penerbitan resi dari Admin.'
+              : 'Pesanan telah ditolak atau dibatalkan.',
+        },
+        { status: 400 }
+      );
+    }
+
+    // Jika pesanan sudah PAID atau COD (dan sudah disetujui) tetapi resi belum ada, terbitkan otomatis
     if (
       (order.payment_status === 'paid' || order.payment_status === 'cod') &&
       !order.tracking_number
@@ -100,7 +113,9 @@ export async function POST(request) {
     };
 
     const isPaidOrCod = order.payment_status === 'paid' || order.payment_status === 'cod';
-    const isAlreadyFinished = ['Selesai', 'Retur', 'Retur Disetujui'].includes(order.order_status);
+    const isAlreadyFinished = ['Selesai', 'Retur', 'Retur Disetujui', 'Dibatalkan'].includes(
+      order.order_status
+    );
 
     let anchorTime = parseUtcDate(order.shipped_at || order.created_at);
     const now = new Date();
@@ -110,7 +125,6 @@ export async function POST(request) {
 
     let currentStage = isAlreadyFinished ? 5 : lastNotified;
 
-    // Pulihkan status menjadi 'Selesai' jika tahap sudah 5 tetapi order_status masih 'Diproses'/'Dikirim'
     if (isPaidOrCod && !isAlreadyFinished && lastNotified >= 5) {
       await supabase
         .from('orders')
@@ -136,16 +150,29 @@ export async function POST(request) {
       5: order.shipping_address || 'Alamat Penerima',
     };
 
-    // Naik maksimal 1 tahap per jeda 1 menit (60 detik) agar email masuk satu per satu berurutan
+    // Naik maksimal 1 tahap per jeda 15 detik
     const secondsSinceLastStep = (now.getTime() - anchorTime.getTime()) / 1000;
 
-    if (isPaidOrCod && !isAlreadyFinished && lastNotified < 5 && secondsSinceLastStep >= 60) {
+    if (isPaidOrCod && !isAlreadyFinished && lastNotified < 5 && secondsSinceLastStep >= 15) {
       const nextStage = lastNotified + 1;
       const nowIso = now.toISOString();
+      const existingHistory = Array.isArray(order.tracking_history)
+        ? order.tracking_history
+        : [];
+
+      const newHistoryEntry = {
+        step: nextStage,
+        status: nextStage === 5 ? 'Selesai' : 'Dikirim',
+        description: stageTitles[nextStage],
+        location: stageLocations[nextStage],
+        timestamp: nowIso,
+        source: 'system_auto',
+      };
 
       const updatePayload = {
         last_notified_stage: nextStage,
         shipped_at: nowIso,
+        tracking_history: [...existingHistory, newHistoryEntry],
       };
 
       if (nextStage === 5 && ['Diproses', 'Dikirim'].includes(order.order_status)) {
@@ -175,7 +202,6 @@ export async function POST(request) {
           order.order_status = updatePayload.order_status;
         }
 
-        // Ambil email dari tabel profiles, lalu fallback ke auth.users bila kosong
         const { data: profile } = await supabase
           .from('profiles')
           .select('email, full_name')
@@ -267,7 +293,7 @@ export async function POST(request) {
 
     const t0 = parseUtcDate(order.created_at);
     const getStageTime = (stageNum) =>
-      new Date(anchorTime.getTime() + (stageNum - currentStage) * 60000);
+      new Date(anchorTime.getTime() + (stageNum - currentStage) * 15000);
 
     const history = [
       {
@@ -293,7 +319,7 @@ export async function POST(request) {
     ];
 
     return NextResponse.json({
-      source: 'system_tracking_1min',
+      source: 'system_tracking_15sec',
       courier: order.shipping_courier,
       trackingNumber: order.tracking_number || '-',
       officialUrl: getOfficialTrackingUrl(order.shipping_courier, order.tracking_number),

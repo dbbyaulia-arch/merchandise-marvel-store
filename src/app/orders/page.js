@@ -154,7 +154,7 @@ export default function OrdersPage() {
         } catch {}
       }
       fetchOrders(false);
-    }, 15000);
+    }, 5000);
 
     return () => clearInterval(interval);
   }, [orders, activeTrackOrderId]);
@@ -233,7 +233,7 @@ export default function OrdersPage() {
         return alert(data.error || 'Simulasi pembayaran gagal.');
       }
       alert(
-        'Simulasi pembayaran berhasil! Nomor resi otomatis terbit dan notifikasi email perjalanan kurir akan dikirim bertahap setiap 1 menit.'
+        'Simulasi pembayaran berhasil! Nomor resi otomatis terbit dan notifikasi email perjalanan kurir akan dikirim bertahap setiap 15 detik.'
       );
       await fetchOrders();
     } catch (err) {
@@ -328,7 +328,7 @@ export default function OrdersPage() {
               Riwayat &amp; Pelacakan Pesanan
             </h1>
             <p className="text-xs sm:text-sm text-stone-600 mt-1">
-              Progres pengiriman &amp; notifikasi email dikirim bertahap setiap 1 menit
+              Progres pengiriman &amp; notifikasi email dikirim bertahap setiap 15 detik
             </p>
           </div>
         </div>
@@ -556,7 +556,7 @@ export default function OrdersPage() {
                 <div>
                   <h3 className="font-extrabold text-neutral-950">Pelacakan Pengiriman Paket</h3>
                   <p className="text-xs text-stone-500">
-                    Kurir: <strong>{trackingModal.courier}</strong> (Update otomatis tiap 1 menit)
+                    Kurir: <strong>{trackingModal.courier}</strong> (Update otomatis tiap 15 detik)
                   </p>
                 </div>
                 <button

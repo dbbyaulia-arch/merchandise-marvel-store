@@ -28,28 +28,28 @@ export function getCourierCheckpoints(courier = 'JNE Reguler', shippingAddress =
       status: 'Diproses',
       description: `Manifested — Paket telah diterima dan dipindai di gerai ${courier}`,
       location: 'Gudang Pusat Surabaya',
-      minElapsedMinutes: 0,
+      minElapsedSeconds: 0,
     },
     {
       step: 2,
       status: 'Dikirim',
       description: `In Transit — Paket berangkat dari pusat sortir menuju kota tujuan`,
       location: 'Hub Sortir Utama',
-      minElapsedMinutes: 15,
+      minElapsedSeconds: 15,
     },
     {
       step: 3,
       status: 'Dikirim',
       description: `With Delivery Courier — Kurir ${courier} sedang mengantar paket ke alamat penerima`,
       location: shortDestination,
-      minElapsedMinutes: 45,
+      minElapsedSeconds: 30,
     },
     {
       step: 4,
       status: 'Terkirim',
       description: `Delivered — Paket telah tiba dan diterima oleh penerima`,
       location: shortDestination,
-      minElapsedMinutes: 120,
+      minElapsedSeconds: 45,
     },
   ];
 }
@@ -79,7 +79,6 @@ export function computeNextAutoCheckpoint(order, forceAdvanceStep = true) {
     order.shipping_address
   );
 
-  // Hitung jumlah tahap otomatis yang sudah tercatat
   const completedAutoSteps = existingHistory.filter(
     (item) => item.source === 'system_auto' && typeof item.step === 'number'
   ).length;
@@ -90,9 +89,9 @@ export function computeNextAutoCheckpoint(order, forceAdvanceStep = true) {
 
   const nextCheckpoint = checkpoints[completedAutoSteps];
   const baseTime = new Date(order.shipped_at || order.created_at || Date.now()).getTime();
-  const elapsedMinutes = (Date.now() - baseTime) / (1000 * 60);
+  const elapsedSeconds = (Date.now() - baseTime) / 1000;
 
-  if (!forceAdvanceStep && elapsedMinutes < nextCheckpoint.minElapsedMinutes) {
+  if (!forceAdvanceStep && elapsedSeconds < nextCheckpoint.minElapsedSeconds) {
     return null;
   }
 
