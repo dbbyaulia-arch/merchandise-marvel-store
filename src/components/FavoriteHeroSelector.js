@@ -1,7 +1,7 @@
-'use client';
+﻿'use client';
 import { useEffect, useState } from 'react';
 import { supabase } from '@/lib/supabase';
-import { Sparkles, Check, X } from 'lucide-react';
+import { Sparkles, X } from 'lucide-react';
 
 export const MARVEL_HEROES = [
   {
@@ -108,71 +108,51 @@ export default function FavoriteHeroSelector({
     }
   };
 
-  const activeHero = MARVEL_HEROES.find((h) => h.id === selectedHeroId) || null;
+  const totalMatched = apparelCount + accessoryCount;
 
   return (
-    <div className="max-w-7xl w-full mx-auto px-6 sm:px-16 lg:px-32 pt-1.5 pb-1 relative z-20">
-      <div className="w-full overflow-hidden bg-white/80 backdrop-blur-md border border-stone-300/75 rounded-2xl xl:rounded-full px-3.5 py-2 shadow-2xs flex flex-col xl:flex-row xl:items-center justify-between gap-2">
-        {/* Label Kiri */}
-        <div className="flex items-center justify-between xl:justify-start gap-2 shrink-0">
-          <div className="flex items-center gap-1.5">
-            <Sparkles className="w-3.5 h-3.5 text-[#9E211F] shrink-0" />
-            <span className="text-[11px] font-extrabold uppercase tracking-wider text-neutral-900">
-              {activeHero ? `Fans ${activeHero.name}` : 'Filter Hero'}
-            </span>
-          </div>
+    <div className="max-w-7xl w-full mx-auto px-6 sm:px-16 lg:px-32 pt-1 pb-0.5 flex justify-center relative z-20">
+      <div className="w-fit max-w-full bg-white/75 backdrop-blur-md border border-stone-300/70 rounded-2xl md:rounded-full px-2.5 py-1 shadow-2xs flex flex-wrap items-center justify-center gap-1">
+        <span className="inline-flex items-center gap-1 px-2 text-[10px] font-extrabold uppercase tracking-wider text-stone-500">
+          <Sparkles className="w-3 h-3 text-[#9E211F]" />
+          Hero
+        </span>
 
-          {activeHero && (
-            <span className="text-[10px] font-bold px-2.5 py-0.5 rounded-full bg-[#9E211F]/10 text-[#9E211F] whitespace-nowrap">
-              {apparelCount} Pakaian • {accessoryCount} Aksesoris
-            </span>
-          )}
-        </div>
+        <button
+          type="button"
+          onClick={() => selectedHeroId && handleSelectHero(selectedHeroId)}
+          className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold transition cursor-pointer ${
+            !selectedHeroId
+              ? 'bg-neutral-950 text-white'
+              : 'text-neutral-600 hover:bg-stone-200/70'
+          }`}
+        >
+          Semua
+        </button>
 
-        {/* Daftar Pil Karakter */}
-        <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 xl:pb-0">
-          <button
-            type="button"
-            onClick={() => handleSelectHero(selectedHeroId)}
-            className={`px-3 py-1 rounded-full text-[11px] font-bold whitespace-nowrap transition cursor-pointer border ${
-              !selectedHeroId
-                ? 'bg-neutral-950 text-white border-neutral-950'
-                : 'bg-white/80 hover:bg-white text-neutral-700 border-stone-300/80'
-            }`}
-          >
-            Semua
-          </button>
-
-          {MARVEL_HEROES.map((hero) => {
-            const isSelected = selectedHeroId === hero.id;
-            return (
-              <button
-                key={hero.id}
-                type="button"
-                onClick={() => handleSelectHero(hero.id)}
-                className={`inline-flex items-center gap-1 px-3 py-1 rounded-full text-[11px] font-bold whitespace-nowrap transition cursor-pointer border ${
-                  isSelected
-                    ? 'bg-[#9E211F] text-white border-[#9E211F] shadow-2xs'
-                    : 'bg-white/80 hover:bg-white text-neutral-800 border-stone-300/80 hover:border-neutral-950'
-                }`}
-              >
-                {isSelected && <Check className="w-3 h-3" />}
-                {hero.name}
-              </button>
-            );
-          })}
-
-          {activeHero && (
+        {MARVEL_HEROES.map((hero) => {
+          const isSelected = selectedHeroId === hero.id;
+          return (
             <button
+              key={hero.id}
               type="button"
-              onClick={() => handleSelectHero(activeHero.id)}
-              title="Reset Filter Hero"
-              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold bg-stone-100 hover:bg-stone-200 text-neutral-800 border border-stone-300 whitespace-nowrap transition cursor-pointer"
+              onClick={() => handleSelectHero(hero.id)}
+              className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold transition cursor-pointer ${
+                isSelected
+                  ? 'bg-[#9E211F] text-white shadow-2xs'
+                  : 'text-neutral-700 hover:bg-white hover:text-neutral-950'
+              }`}
             >
-              <X className="w-3 h-3" /> Reset
+              <span>{hero.name}</span>
+              {isSelected && (
+                <>
+                  <span className="opacity-80">({totalMatched})</span>
+                  <X className="w-2.5 h-2.5" />
+                </>
+              )}
             </button>
-          )}
-        </div>
+          );
+        })}
       </div>
     </div>
   );
