@@ -2,10 +2,11 @@
 import { useEffect, useState } from 'react';
 import { supabase } from '@/lib/supabase';
 import { useRouter } from 'next/navigation';
-import { Search } from 'lucide-react';
+import { Search, Package, Sparkles } from 'lucide-react';
 import AdminSidebar from '@/components/admin/AdminSidebar';
 import KpiCards from '@/components/admin/KpiCards';
 import ProductsTab from '@/components/admin/ProductsTab';
+import HeroFilterManagerTab from '@/components/admin/HeroFilterManagerTab';
 import OrdersTab from '@/components/admin/OrdersTab';
 import OrdersTrackingTab from '@/components/admin/OrdersTrackingTab';
 import VouchersTab from '@/components/admin/VouchersTab';
@@ -33,7 +34,10 @@ export default function AdminPage() {
     }
     const params = new URLSearchParams(window.location.search);
     const tabParam = params.get('tab');
-    if (tabParam && ['dashboard', 'products', 'orders', 'vouchers'].includes(tabParam)) {
+    if (
+      tabParam &&
+      ['dashboard', 'products', 'orders', 'vouchers', 'heroes'].includes(tabParam)
+    ) {
       setActiveTab(tabParam);
     }
     verifyAdminRole();
@@ -147,6 +151,9 @@ export default function AdminPage() {
       p.category?.toLowerCase().includes(adminSearch.toLowerCase())
   );
 
+  const isCatalogSection =
+    activeTab === 'products' || activeTab === 'dashboard' || activeTab === 'heroes';
+
   return (
     <div className="min-h-screen bg-[#F2F0EC] text-neutral-950 flex">
       <AdminSidebar
@@ -195,6 +202,36 @@ export default function AdminPage() {
             aov={aov}
           />
 
+          {isCatalogSection && (
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setActiveTab('products')}
+                className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-extrabold border transition cursor-pointer ${
+                  activeTab !== 'heroes'
+                    ? 'bg-neutral-950 text-white border-neutral-950 shadow-2xs'
+                    : 'bg-[#FAF9F6] text-neutral-800 border-stone-300 hover:border-neutral-950'
+                }`}
+              >
+                <Package className="w-3.5 h-3.5" />
+                Kelola Produk ({products.length})
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setActiveTab('heroes')}
+                className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-extrabold border transition cursor-pointer ${
+                  activeTab === 'heroes'
+                    ? 'bg-[#9E211F] text-white border-[#9E211F] shadow-2xs'
+                    : 'bg-[#FAF9F6] text-neutral-800 border-stone-300 hover:border-[#9E211F]'
+                }`}
+              >
+                <Sparkles className="w-3.5 h-3.5" />
+                Filter Hero (Spider-Man, Thor, dll.)
+              </button>
+            </div>
+          )}
+
           {(activeTab === 'products' || activeTab === 'dashboard') && (
             <ProductsTab
               totalProductCount={products.length}
@@ -203,6 +240,10 @@ export default function AdminPage() {
               onOpenEditModal={(product) => setEditingProd(product)}
               onReload={loadAdminData}
             />
+          )}
+
+          {activeTab === 'heroes' && (
+            <HeroFilterManagerTab onReload={loadAdminData} />
           )}
 
           {activeTab === 'orders' && (

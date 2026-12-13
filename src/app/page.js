@@ -6,8 +6,8 @@ import ClosetHangerRail from '@/components/ClosetHangerRail';
 import AccessoryPlinthDisplay from '@/components/AccessoryPlinthDisplay';
 import TactileFilterRoller from '@/components/TactileFilterRoller';
 import VoucherStrip from '@/components/VoucherStrip';
-import FavoriteHeroSelector from '@/components/FavoriteHeroSelector';
-import { Search, Heart } from 'lucide-react';
+import FavoriteHeroSelector, { MARVEL_HEROES } from '@/components/FavoriteHeroSelector';
+import { Search, Heart, Sparkles, RotateCcw } from 'lucide-react';
 
 const APPAREL_KEYWORDS = [
   'kaos',
@@ -32,12 +32,21 @@ const isApparelProduct = (product) => {
   return APPAREL_KEYWORDS.some((kw) => cat.includes(kw));
 };
 
-const isHeroMatch = (product, hero) => {
-  if (!hero || !Array.isArray(hero.keywords)) return false;
+const matchesHeroFilter = (product, heroId) => {
+  if (!heroId) return true;
+
+  // 1. Prioritaskan pengaturan manual dari Admin jika kolom hero_tags sudah diatur
+  if (Array.isArray(product?.hero_tags)) {
+    return product.hero_tags.includes(heroId);
+  }
+
+  // 2. Fallback deteksi kata kunci bila Admin belum mengatur tag manual
+  const heroObj = MARVEL_HEROES.find((h) => h.id === heroId);
+  if (!heroObj) return true;
   const text = `${product?.name || ''} ${product?.category || ''} ${
     product?.description || ''
   }`.toLowerCase();
-  return hero.keywords.some((kw) => text.includes(kw));
+  return heroObj.keywords.some((kw) => text.includes(kw));
 };
 
 export default function HomePage() {
@@ -49,7 +58,7 @@ export default function HomePage() {
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState('Semua');
   const [sortBy, setSortBy] = useState('Terpopuler');
-  const [favoriteHero, setFavoriteHero] = useState(null);
+  const [selectedHeroId, setSelectedHeroId] = useState(null);
 
   useEffect(() => {
     supabase.from('page_views').insert([{ page: '/' }]).then(() => {});
@@ -132,13 +141,15 @@ export default function HomePage() {
     alert(`"${product.name}" ditambahkan ke keranjang!`);
   };
 
-  const matchedHeroCount = useMemo(() => {
-    if (!favoriteHero) return 0;
-    return products.filter((p) => isHeroMatch(p, favoriteHero)).length;
-  }, [products, favoriteHero]);
+  const activeHeroObj = useMemo(
+    () => MARVEL_HEROES.find((h) => h.id === selectedHeroId) || null,
+    [selectedHeroId]
+  );
 
   const apparelProducts = useMemo(() => {
-    let list = products.filter((p) => isApparelProduct(p));
+    let list = products.filter(
+      (p) => isApparelProduct(p) && matchesHeroFilter(p, selectedHeroId)
+    );
 
     const cleanQuery = searchQuery.trim().toLowerCase();
     if (cleanQuery && !cleanQuery.includes('@')) {
@@ -202,18 +213,13 @@ export default function HomePage() {
       );
     }
 
-    // Prioritaskan pakaian sesuai hero favorit di urutan awal rak
-    if (favoriteHero) {
-      const matched = list.filter((p) => isHeroMatch(p, favoriteHero));
-      const unmatched = list.filter((p) => !isHeroMatch(p, favoriteHero));
-      list = [...matched, ...unmatched];
-    }
-
     return list;
-  }, [products, searchQuery, selectedCategory, sortBy, favoriteHero]);
+  }, [products, searchQuery, selectedCategory, sortBy, selectedHeroId]);
 
   const accessoryProducts = useMemo(() => {
-    let list = products.filter((p) => !isApparelProduct(p));
+    let list = products.filter(
+      (p) => !isApparelProduct(p) && matchesHeroFilter(p, selectedHeroId)
+    );
 
     const cleanQuery = searchQuery.trim().toLowerCase();
     if (cleanQuery && !cleanQuery.includes('@')) {
@@ -225,15 +231,13 @@ export default function HomePage() {
       );
     }
 
-    // Prioritaskan aksesoris sesuai hero favorit di urutan awal display
-    if (favoriteHero) {
-      const matched = list.filter((p) => isHeroMatch(p, favoriteHero));
-      const unmatched = list.filter((p) => !isHeroMatch(p, favoriteHero));
-      list = [...matched, ...unmatched];
-    }
-
     return list;
-  }, [products, searchQuery, favoriteHero]);
+  }, [products, searchQuery, selectedHeroId]);
+
+  const handleResetHero = () => {
+    setSelectedHeroId(null);
+    localStorage.removeItem('marvel_favorite_hero');
+  };
 
   return (
     <div className="relative flex-1 flex flex-col overflow-x-hidden bg-transparent">
@@ -275,10 +279,11 @@ export default function HomePage() {
           </Link>
         </div>
 
-        {/* Bilah Personalisasi Hero Favorit */}
+        {/* Bilah Filter Hero Favorit */}
         <FavoriteHeroSelector
-          onHeroChange={setFavoriteHero}
-          matchedCount={matchedHeroCount}
+          onHeroChange={setSelectedHeroId}
+          apparelCount={apparelProducts.length}
+          accessoryCount={accessoryProducts.length}
         />
 
         {loading ? (
@@ -300,12 +305,54 @@ export default function HomePage() {
 
       {/* === ZONA 2: DISPLAY BALOK PUTIH BERTINGKAT UNTUK AKSESORIS MARVEL === */}
       {!loading && (
-        <AccessoryPlinthDisplay
-          accessories={accessoryProducts}
-          wishlist={wishlist}
-          onToggleWishlist={handleToggleWishlist}
-          onAddToCart={handleAddToCart}
-        />
+        <div className="w-full">
+          {activeHeroObj && (
+            <div className="max-w-7xl w-full mx-auto px-6 sm:px-16 lg:px-32 pt-6 pb-2">
+              <div className="bg-white/85 backdrop-blur-md border border-stone-300/80 rounded-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-2 shadow-2xs">
+                <div className="flex items-center gap-2 text-xs">
+                  <Sparkles className="w-4 h-4 text-[#9E211F]" />
+                  <span className="font-extrabold text-neutral-950">
+                    Aksesoris Karakter {activeHeroObj.name}
+                  </span>
+                  <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-stone-100 text-neutral-700">
+                    {accessoryProducts.length} Item
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleResetHero}
+                  className="inline-flex items-center gap-1 text-[11px] font-bold px-3 py-1 rounded-full bg-neutral-950 hover:bg-[#9E211F] text-white transition cursor-pointer"
+                >
+                  <RotateCcw className="w-3 h-3" /> Tampilkan Semua Aksesoris
+                </button>
+              </div>
+            </div>
+          )}
+
+          {activeHeroObj && accessoryProducts.length === 0 ? (
+            <div className="max-w-7xl w-full mx-auto px-6 sm:px-16 lg:px-32 py-8">
+              <div className="bg-white/90 border border-stone-200 rounded-3xl p-8 text-center space-y-3">
+                <p className="text-sm font-bold text-neutral-800">
+                  Belum ada aksesoris yang ditandai untuk {activeHeroObj.name}.
+                </p>
+                <button
+                  type="button"
+                  onClick={handleResetHero}
+                  className="inline-flex items-center gap-1.5 px-5 py-2 rounded-full bg-neutral-950 text-white text-xs font-bold uppercase tracking-wider cursor-pointer"
+                >
+                  Lihat Semua Aksesoris
+                </button>
+              </div>
+            </div>
+          ) : (
+            <AccessoryPlinthDisplay
+              accessories={accessoryProducts}
+              wishlist={wishlist}
+              onToggleWishlist={handleToggleWishlist}
+              onAddToCart={handleAddToCart}
+            />
+          )}
+        </div>
       )}
     </div>
   );
