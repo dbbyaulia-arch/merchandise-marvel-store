@@ -6,6 +6,7 @@ import ClosetHangerRail from '@/components/ClosetHangerRail';
 import AccessoryPlinthDisplay from '@/components/AccessoryPlinthDisplay';
 import TactileFilterRoller from '@/components/TactileFilterRoller';
 import VoucherStrip from '@/components/VoucherStrip';
+import FavoriteHeroSelector from '@/components/FavoriteHeroSelector';
 import { Search, Heart } from 'lucide-react';
 
 const APPAREL_KEYWORDS = [
@@ -31,6 +32,14 @@ const isApparelProduct = (product) => {
   return APPAREL_KEYWORDS.some((kw) => cat.includes(kw));
 };
 
+const isHeroMatch = (product, hero) => {
+  if (!hero || !Array.isArray(hero.keywords)) return false;
+  const text = `${product?.name || ''} ${product?.category || ''} ${
+    product?.description || ''
+  }`.toLowerCase();
+  return hero.keywords.some((kw) => text.includes(kw));
+};
+
 export default function HomePage() {
   const [products, setProducts] = useState([]);
   const [wishlist, setWishlist] = useState([]);
@@ -40,6 +49,7 @@ export default function HomePage() {
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState('Semua');
   const [sortBy, setSortBy] = useState('Terpopuler');
+  const [favoriteHero, setFavoriteHero] = useState(null);
 
   useEffect(() => {
     supabase.from('page_views').insert([{ page: '/' }]).then(() => {});
@@ -122,6 +132,11 @@ export default function HomePage() {
     alert(`"${product.name}" ditambahkan ke keranjang!`);
   };
 
+  const matchedHeroCount = useMemo(() => {
+    if (!favoriteHero) return 0;
+    return products.filter((p) => isHeroMatch(p, favoriteHero)).length;
+  }, [products, favoriteHero]);
+
   const apparelProducts = useMemo(() => {
     let list = products.filter((p) => isApparelProduct(p));
 
@@ -187,8 +202,15 @@ export default function HomePage() {
       );
     }
 
+    // Prioritaskan pakaian sesuai hero favorit di urutan awal rak
+    if (favoriteHero) {
+      const matched = list.filter((p) => isHeroMatch(p, favoriteHero));
+      const unmatched = list.filter((p) => !isHeroMatch(p, favoriteHero));
+      list = [...matched, ...unmatched];
+    }
+
     return list;
-  }, [products, searchQuery, selectedCategory, sortBy]);
+  }, [products, searchQuery, selectedCategory, sortBy, favoriteHero]);
 
   const accessoryProducts = useMemo(() => {
     let list = products.filter((p) => !isApparelProduct(p));
@@ -203,8 +225,15 @@ export default function HomePage() {
       );
     }
 
+    // Prioritaskan aksesoris sesuai hero favorit di urutan awal display
+    if (favoriteHero) {
+      const matched = list.filter((p) => isHeroMatch(p, favoriteHero));
+      const unmatched = list.filter((p) => !isHeroMatch(p, favoriteHero));
+      list = [...matched, ...unmatched];
+    }
+
     return list;
-  }, [products, searchQuery]);
+  }, [products, searchQuery, favoriteHero]);
 
   return (
     <div className="relative flex-1 flex flex-col overflow-x-hidden bg-transparent">
@@ -245,6 +274,12 @@ export default function HomePage() {
             <span>Wishlist • {wishlist.length}</span>
           </Link>
         </div>
+
+        {/* Bilah Personalisasi Hero Favorit */}
+        <FavoriteHeroSelector
+          onHeroChange={setFavoriteHero}
+          matchedCount={matchedHeroCount}
+        />
 
         {loading ? (
           <div className="flex-1 flex items-center justify-center text-xs font-semibold tracking-widest uppercase text-neutral-600">
