@@ -1,121 +1,177 @@
 import { createClient } from '@supabase/supabase-js';
+import nodemailer from 'nodemailer';
 
 const supabase = createClient(
   process.env.NEXT_PUBLIC_SUPABASE_URL,
-  process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY
+  process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY
 );
 
-function mapCourierCode(shippingCourier = '') {
-  const lower = shippingCourier.toLowerCase();
-  if (lower.includes('j&t') || lower.includes('jnt')) return { code: 'jnt', prefix: 'JT' };
-  if (lower.includes('sicepat')) return { code: 'sicepat', prefix: 'SCP' };
-  return { code: 'jne', prefix: 'JNE' };
+export function generateResiNumber(courier = 'JNE Reguler') {
+  const lower = String(courier || '').toLowerCase();
+  let prefix = 'JNE';
+  if (lower.includes('j&t') || lower.includes('jnt')) prefix = 'JT';
+  else if (lower.includes('sicepat')) prefix = 'SC';
+
+  const now = new Date();
+  const dateStr = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(
+    2,
+    '0'
+  )}${String(now.getDate()).padStart(2, '0')}`;
+  const rand = Math.floor(1000 + Math.random() * 9000);
+  return `${prefix}-${dateStr}-${rand}`;
 }
 
-export async function bookAndGenerateResi(orderId) {
-  const { data: order, error: orderErr } = await supabase
+export async function bookAndGenerateResi(orderId, options = {}) {
+  const { data: order, error } = await supabase
     .from('orders')
-    .select('*, order_items(quantity, price, products(name))')
+    .select('*')
     .eq('id', orderId)
     .single();
 
-  if (orderErr || !order) {
-    throw new Error('Pesanan tidak ditemukan');
+  if (error || !order) {
+    return { success: false, error: 'Pesanan tidak ditemukan' };
   }
 
-  // Hindari pembuatan resi ganda jika sudah pernah diterbitkan
-  if (order.tracking_number) {
-    return {
-      success: true,
-      trackingNumber: order.tracking_number,
-      alreadyBooked: true,
-    };
-  }
-
-  const { data: profile } = await supabase
-    .from('profiles')
-    .select('email, full_name')
-    .eq('id', order.user_id)
+  // Ambil pengaturan global toko dari tabel store_settings
+  const { data: setting } = await supabase
+    .from('store_settings')
+    .select('checkout_fulfillment_mode')
+    .eq('id', 'default')
     .maybeSingle();
 
-  const { code: courierCompany, prefix } = mapCourierCode(order.shipping_courier);
-  const biteshipKey = (process.env.BITESHIP_API_KEY || '').trim();
-  let waybillId = null;
+  const globalMode = setting?.checkout_fulfillment_mode || 'hybrid';
 
-  if (biteshipKey) {
-    try {
-      const itemsPayload = (order.order_items || []).map((item) => ({
-        name: item.products?.name || 'Produk TokoKita',
-        description: 'Pesanan TokoKita',
-        value: Math.max(1000, Number(item.price || 50000)),
-        quantity: Number(item.quantity || 1),
-        weight: 500,
-      }));
-
-      const biteshipRes = await fetch('https://api.biteship.com/v1/orders', {
-        method: 'POST',
-        headers: {
-          Authorization: biteshipKey,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          shipper_contact_name: 'Gudang TokoKita',
-          shipper_contact_phone: '081234567890',
-          shipper_contact_email: process.env.EMAIL_USER || 'admin@tokokita.id',
-          shipper_organization: 'TokoKita Surabaya',
-          origin_contact_name: 'Gudang TokoKita',
-          origin_contact_phone: '081234567890',
-          origin_address: 'Jl. Teknik Kimia, Keputih, Sukolilo, Surabaya',
-          origin_coordinate: { latitude: -7.2819, longitude: 112.7953 },
-          destination_contact_name: profile?.full_name || 'Pelanggan TokoKita',
-          destination_contact_phone: '081234567891',
-          destination_contact_email: profile?.email || 'pembeli@tokokita.id',
-          destination_address: order.shipping_address || 'Surabaya, Jawa Timur',
-          destination_coordinate: {
-            latitude: Number(order.shipping_lat || -7.2575),
-            longitude: Number(order.shipping_lng || 112.7521),
-          },
-          courier_company: courierCompany,
-          courier_type: 'reg',
-          delivery_type: 'now',
-          items: itemsPayload.length
-            ? itemsPayload
-            : [{ name: 'Paket TokoKita', value: 50000, quantity: 1, weight: 500 }],
-        }),
-      });
-
-      const biteshipData = await biteshipRes.json();
-      waybillId =
-        biteshipData?.courier?.waybill_id ||
-        biteshipData?.waybill_id ||
-        null;
-    } catch (bsErr) {
-      console.error('Biteship API fallback ke resi otomatis:', bsErr.message);
+  // Tentukan mode efektif pesanan: 'manual' atau 'auto'
+  let effectiveMode = options.forceMode || order.fulfillment_mode;
+  if (!effectiveMode) {
+    if (globalMode === 'manual') {
+      effectiveMode = 'manual';
+    } else if (globalMode === 'auto') {
+      effectiveMode = 'auto';
+    } else {
+      // Hybrid: COD masuk manual admin, pembayaran online otomatis
+      const isCod =
+        String(order.payment_method || '').toUpperCase() === 'COD' ||
+        order.payment_status === 'cod';
+      effectiveMode = isCod ? 'manual' : 'auto';
     }
   }
 
-  // Fallback nomor resi otomatis jika Biteship Sandbox tidak mengembalikan waybill_id
-  if (!waybillId) {
-    const randomDigits = Math.floor(100000000 + Math.random() * 900000000);
-    waybillId = `${prefix}-${randomDigits}`;
+  const nowIso = new Date().toISOString();
+  const existingHistory = Array.isArray(order.tracking_history) ? order.tracking_history : [];
+
+  // JIKA MODE MANUAL: Tahan di antrean ACC Admin & JANGAN terbitkan resi otomatis
+  if (effectiveMode === 'manual' && order.approval_status !== 'approved') {
+    const pendingLog = {
+      step: 0,
+      status: 'Menunggu ACC Admin',
+      description:
+        'Pesanan diterima — Menunggu ACC pengiriman & penerbitan nomor resi manual oleh Admin',
+      location: 'Antrean Verifikasi Admin Toko',
+      timestamp: nowIso,
+      source: 'admin_manual',
+    };
+
+    await supabase
+      .from('orders')
+      .update({
+        approval_status: 'pending_approval',
+        fulfillment_mode: 'manual',
+        order_status: 'Menunggu ACC Admin',
+        last_notified_stage: 0,
+        tracking_history: [...existingHistory, pendingLog],
+      })
+      .eq('id', order.id);
+
+    return {
+      success: true,
+      mode: 'manual',
+      pendingApproval: true,
+    };
   }
 
-  const nowIso = new Date().toISOString();
+  // JIKA MODE OTOMATIS: Terbitkan resi & jalankan simulasi otomatis
+  const trackingNumber = order.tracking_number || generateResiNumber(order.shipping_courier);
+  const stage1Title = `Resi Terbit (${trackingNumber}) - Menunggu Penjemputan Kurir`;
+  const stage1Location = 'Gudang Pusat Toko Merchandise Marvel, Sukolilo, Surabaya';
 
-  // Set last_notified_stage = 0 agar email tahap 1 (Resi Terbit) masuk tepat 1 menit
-  // setelah email konfirmasi pesanan/pembayaran, bukan di detik yang sama.
+  const autoLogs = [
+    ...existingHistory,
+    {
+      step: 1,
+      status: 'Diproses',
+      description: `Pesanan dikonfirmasi otomatis & nomor resi ${trackingNumber} diterbitkan sistem (${order.shipping_courier})`,
+      location: stage1Location,
+      timestamp: nowIso,
+      source: 'system_auto',
+    },
+    {
+      step: 1,
+      status: 'Diproses',
+      description: stage1Title,
+      location: stage1Location,
+      timestamp: nowIso,
+      source: 'system_auto',
+    },
+  ];
+
   await supabase
     .from('orders')
     .update({
-      tracking_number: waybillId,
-      order_status: 'Dikirim',
+      approval_status: 'approved',
+      fulfillment_mode: 'auto',
+      tracking_number: trackingNumber,
+      order_status: 'Diproses',
+      last_notified_stage: 1,
       shipped_at: nowIso,
-      last_notified_stage: 0,
+      tracking_history: autoLogs,
     })
-    .eq('id', orderId);
+    .eq('id', order.id);
+
+  // Kirim email notifikasi resi terbit jika SMTP aktif
+  if (process.env.EMAIL_USER && process.env.EMAIL_PASS && order.user_id) {
+    try {
+      const { data: profile } = await supabase
+        .from('profiles')
+        .select('email, full_name')
+        .eq('id', order.user_id)
+        .maybeSingle();
+
+      let recipientEmail = profile?.email || order.customer_email || null;
+      let recipientName = profile?.full_name || 'Pelanggan';
+
+      if (!recipientEmail && process.env.SUPABASE_SERVICE_ROLE_KEY) {
+        const { data: authRes } = await supabase.auth.admin.getUserById(order.user_id);
+        recipientEmail = authRes?.user?.email || null;
+      }
+
+      if (recipientEmail) {
+        const transporter = nodemailer.createTransport({
+          service: 'gmail',
+          auth: {
+            user: process.env.EMAIL_USER.trim(),
+            pass: process.env.EMAIL_PASS.trim(),
+          },
+        });
+
+        await transporter.sendMail({
+          from: `"Toko Merchandise Marvel" <${process.env.EMAIL_USER.trim()}>`,
+          to: recipientEmail,
+          subject: `[Resi Terbit] Pesanan #${order.id.slice(0, 8).toUpperCase()} - ${trackingNumber}`,
+          html: `
+            <h3>Halo ${recipientName},</h3>
+            <p>Nomor resi pengiriman Anda telah terbit: <strong>${trackingNumber}</strong> (${order.shipping_courier}).</p>
+          `,
+        });
+      }
+    } catch (mailErr) {
+      console.error('Gagal kirim email resi otomatis:', mailErr.message);
+    }
+  }
 
   return {
     success: true,
-    trackingNumber: waybillId,
+    mode: 'auto',
+    trackingNumber,
   };
 }
