@@ -49,25 +49,31 @@ function getStageDetails(stageNum, order, trackingNumber) {
 }
 
 async function sendStageEmail(order, subject, statusTitle, location, trackingNumber) {
-  if (!process.env.EMAIL_USER || !process.env.EMAIL_PASS || !order.user_id) return;
+  if (!process.env.EMAIL_USER || !process.env.EMAIL_PASS) return;
+
+  const { data: profile } = await supabase
+    .from('profiles')
+    .select('email, full_name')
+    .eq('id', order.user_id)
+    .maybeSingle();
+
+  let recipientEmail = profile?.email || order.customer_email || null;
+  let recipientName = profile?.full_name || 'Pelanggan';
+
+  if (!recipientEmail && process.env.SUPABASE_SERVICE_ROLE_KEY && order.user_id) {
+    const { data: authUserRes } = await supabase.auth.admin.getUserById(order.user_id);
+    if (authUserRes?.user?.email) {
+      recipientEmail = authUserRes.user.email;
+      recipientName =
+        authUserRes.user.user_metadata?.full_name ||
+        authUserRes.user.user_metadata?.name ||
+        recipientName;
+    }
+  }
+
+  if (!recipientEmail) return;
 
   try {
-    const { data: profile } = await supabase
-      .from('profiles')
-      .select('email, full_name')
-      .eq('id', order.user_id)
-      .maybeSingle();
-
-    let recipientEmail = profile?.email || order.customer_email || null;
-    let recipientName = profile?.full_name || 'Pelanggan';
-
-    if (!recipientEmail && process.env.SUPABASE_SERVICE_ROLE_KEY) {
-      const { data: authUserRes } = await supabase.auth.admin.getUserById(order.user_id);
-      recipientEmail = authUserRes?.user?.email || null;
-    }
-
-    if (!recipientEmail) return;
-
     const transporter = nodemailer.createTransport({
       service: 'gmail',
       auth: {
@@ -87,7 +93,7 @@ async function sendStageEmail(order, subject, statusTitle, location, trackingNum
           .toUpperCase()}</strong>:</p>
         <ul>
           <li><strong>Status Terbaru:</strong> ${statusTitle}</li>
-          <li><strong>Lokasi:</strong> ${location}</li>
+          <li><strong>Lokasi Hub:</strong> ${location}</li>
           <li><strong>Kurir & No. Resi:</strong> ${order.shipping_courier} (${
         trackingNumber || '-'
       })</li>
@@ -95,7 +101,7 @@ async function sendStageEmail(order, subject, statusTitle, location, trackingNum
       `,
     });
   } catch (err) {
-    console.error('Gagal kirim email tracking:', err.message);
+    console.error('Gagal kirim email admin tracking:', err.message);
   }
 }
 
@@ -121,37 +127,7 @@ export async function POST(request) {
     const nowIso = new Date().toISOString();
     const existingHistory = Array.isArray(order.tracking_history) ? order.tracking_history : [];
 
-    // 1. KEMBALIKAN KE ANTREAN ACC MANUAL ADMIN
-    if (action === 'reset_to_pending') {
-      const { data: updated, error: upErr } = await supabase
-        .from('orders')
-        .update({
-          approval_status: 'pending_approval',
-          fulfillment_mode: 'manual',
-          tracking_number: null,
-          order_status: 'Menunggu ACC Admin',
-          last_notified_stage: 0,
-          tracking_history: [
-            ...existingHistory,
-            {
-              step: 0,
-              status: 'Menunggu ACC Admin',
-              description: 'Pesanan dikembalikan ke antrean ACC manual & penerbitan resi Admin',
-              location: 'Admin Panel',
-              timestamp: nowIso,
-              source: 'admin_manual',
-            },
-          ],
-        })
-        .eq('id', orderId)
-        .select('*')
-        .single();
-
-      if (upErr) throw upErr;
-      return NextResponse.json({ order: updated });
-    }
-
-    // 2. SAKELAR UBAH MODE: MANUAL <-> OTOMATIS
+    // 1. SAKELAR UBAH MODE: MANUAL <-> OTOMATIS KAPAN SAJA
     if (action === 'toggle_mode') {
       const nextMode = body.targetMode === 'manual' ? 'manual' : 'auto';
       const { data: updated, error: upErr } = await supabase
@@ -168,23 +144,20 @@ export async function POST(request) {
       return NextResponse.json({ order: updated });
     }
 
-    // 3. ACC PENGIRIMAN MANUAL DARI ADMIN + GENERATE / INPUT RESI
+    // 2. PERSETUJUAN ADMIN + GENERATE RESI OTOMATIS ATAU INPUT MANUAL
     if (action === 'approve') {
       const manualResi = String(body.customTrackingNumber || '').trim().toUpperCase();
-      const finalResi =
-        manualResi || order.tracking_number || generateResiCode(order.shipping_courier);
+      const finalResi = manualResi || order.tracking_number || generateResiCode(order.shipping_courier);
       const nextMode = body.keepManualMode ? 'manual' : 'auto';
       const stageInfo = getStageDetails(1, order, finalResi);
 
       const logEntry = {
         step: 1,
         status: 'Diproses',
-        description: `Pengiriman di-ACC Admin & nomor resi ${finalResi} diterbitkan (${
-          nextMode === 'manual' ? 'Kontrol Manual Hub' : 'Lanjut Otomatis 15 dtk'
-        })`,
+        description: stageInfo.title,
         location: stageInfo.location,
         timestamp: nowIso,
-        source: 'admin_manual',
+        source: manualResi ? 'admin_manual' : 'system_auto',
       };
 
       const { data: updated, error: upErr } = await supabase
@@ -206,7 +179,7 @@ export async function POST(request) {
 
       await sendStageEmail(
         order,
-        `[Pesanan Di-ACC & Resi Terbit] #${order.id.slice(0, 8).toUpperCase()} - ${finalResi}`,
+        `[Resi Terbit] Pesanan #${order.id.slice(0, 8).toUpperCase()} - ${finalResi}`,
         stageInfo.title,
         stageInfo.location,
         finalResi
@@ -215,7 +188,7 @@ export async function POST(request) {
       return NextResponse.json({ order: updated });
     }
 
-    // 4. TOLAK PENGIRIMAN
+    // 3. TOLAK PESANAN
     if (action === 'reject') {
       const { data: updated, error: upErr } = await supabase
         .from('orders')
@@ -231,7 +204,7 @@ export async function POST(request) {
       return NextResponse.json({ order: updated });
     }
 
-    // 5. UPDATE TAHAP HUB SECARA MANUAL OLEH ADMIN
+    // 4. UPDATE TAHAP HUB SECARA MANUAL OLEH ADMIN (TERMASUK HUB GATEWAY SURABAYA)
     if (action === 'manual_stage') {
       const stageNum = Math.min(5, Math.max(1, Number(body.stageNumber || 1)));
       const inputResi = String(body.customTrackingNumber || '').trim().toUpperCase();
@@ -251,7 +224,6 @@ export async function POST(request) {
       const { data: updated, error: upErr } = await supabase
         .from('orders')
         .update({
-          approval_status: 'approved',
           fulfillment_mode: 'manual',
           tracking_number: finalResi,
           order_status: stageInfo.status,
@@ -276,7 +248,7 @@ export async function POST(request) {
       return NextResponse.json({ order: updated });
     }
 
-    // 6. MAJUKAN 1 TAHAP OTOMATIS ON-DEMAND
+    // 5. MAJUKAN 1 TAHAP OTOMATIS ON-DEMAND
     if (action === 'auto_check') {
       const currentStage = Number(order.last_notified_stage || 0);
       if (currentStage >= 5) {
@@ -303,7 +275,6 @@ export async function POST(request) {
       const { data: updated, error: upErr } = await supabase
         .from('orders')
         .update({
-          approval_status: 'approved',
           tracking_number: finalResi,
           order_status: stageInfo.status,
           last_notified_stage: nextStage,
