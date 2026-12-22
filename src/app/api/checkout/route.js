@@ -24,7 +24,7 @@ export async function POST(request) {
       paymentMethod,
       voucherCode,
       discountAmount,
-      simulationMode, // Opsional dari checkout demo: 'auto' | 'manual_approval' | 'store_default'
+      simulationMode,
     } = body;
 
     if (!userId || !items?.length) {
@@ -44,10 +44,11 @@ export async function POST(request) {
     );
 
     const isCOD = paymentMethod === 'COD';
-    const cleanVoucherCode = voucherCode ? String(voucherCode).trim().toUpperCase() : null;
+    const cleanVoucherCode = String(voucherCode || '').trim().toUpperCase() || null;
     let verifiedDiscount = 0;
+    let verifiedVoucherId = null;
 
-    // Validasi voucher (1x/akun & khusus 1 unit dari 1 produk target)
+    // Validasi voucher hanya dijalankan jika pembeli benar-benar memakai voucher
     if (cleanVoucherCode) {
       const { data: voucherRow, error: voucherErr } = await supabase
         .from('vouchers')
@@ -99,6 +100,7 @@ export async function POST(request) {
         voucherRow.discount_amount ?? voucherRow.discount_value ?? discountAmount ?? 0
       );
       verifiedDiscount = Math.min(maxVoucherValue, Number(targetItem.price || 0));
+      verifiedVoucherId = voucherRow.id;
     }
 
     const subtotalServer = items.reduce(
@@ -194,6 +196,7 @@ export async function POST(request) {
       await supabase.from('voucher_claims').upsert(
         {
           user_id: userId,
+          voucher_id: verifiedVoucherId,
           voucher_code: cleanVoucherCode,
           is_used: true,
           used_at: nowIso,
@@ -237,7 +240,7 @@ export async function POST(request) {
       }
     }
 
-    // 3. Kirim Email Notifikasi sesuai jalur (Otomatis langsung dapat Resi vs Manual menunggu persetujuan)
+    // 3. Kirim Email Notifikasi sesuai jalur
     if (process.env.EMAIL_USER && process.env.EMAIL_PASS && customerEmail) {
       try {
         const transporter = nodemailer.createTransport({

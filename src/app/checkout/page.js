@@ -10,6 +10,7 @@ import {
   ShieldCheck,
   Ticket,
   ShoppingBag,
+  X,
 } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
 import CheckoutPinMap from '@/components/CheckoutPinMap';
@@ -78,6 +79,14 @@ export default function CheckoutPage() {
     loadUser();
   }, []);
 
+  const handleRemoveVoucher = () => {
+    setAppliedVoucher(null);
+    setVoucherCode('');
+    try {
+      localStorage.removeItem('selected_voucher_code');
+    } catch {}
+  };
+
   const handleApplyVoucher = async () => {
     if (!user) {
       alert('Silakan login terlebih dahulu untuk menggunakan voucher.');
@@ -86,7 +95,10 @@ export default function CheckoutPage() {
     }
 
     const clean = voucherCode.trim().toUpperCase();
-    if (!clean) return;
+    if (!clean) {
+      handleRemoveVoucher();
+      return;
+    }
 
     const { data, error } = await supabase
       .from('vouchers')
@@ -97,11 +109,11 @@ export default function CheckoutPage() {
 
     if (error || !data) {
       alert('Kode voucher tidak ditemukan atau sudah tidak berlaku.');
-      setAppliedVoucher(null);
+      handleRemoveVoucher();
       return;
     }
 
-    // 1. Cek apakah akun sudah pernah memakai atau mengklaim voucher ini sebelumnya (maks. 1x per akun)
+    // 1. Cek apakah akun sudah pernah memakai voucher ini sebelumnya (maks. 1x per akun)
     const [{ data: pastOrders }, { data: existingClaim }] = await Promise.all([
       supabase
         .from('orders')
@@ -122,9 +134,9 @@ export default function CheckoutPage() {
 
     if (hasValidPastOrder || existingClaim?.is_used) {
       alert(
-        `Akun Anda sudah pernah menggunakan voucher ${clean}. Setiap akun hanya memiliki 1 kali kesempatan klaim & pakai.`
+        `Akun Anda sudah pernah menggunakan voucher ${clean}. Anda tetap bisa lanjut checkout produk ini tanpa voucher.`
       );
-      setAppliedVoucher(null);
+      handleRemoveVoucher();
       return;
     }
 
@@ -144,7 +156,7 @@ export default function CheckoutPage() {
             targetProd?.name || 'Produk Tertentu'
           }".`
         );
-        setAppliedVoucher(null);
+        handleRemoveVoucher();
         return;
       }
     } else if (cartItems.length > 0) {
@@ -156,22 +168,11 @@ export default function CheckoutPage() {
       return;
     }
 
-    // Catat 1x klaim akun jika pembeli langsung mengetik kode di checkout
-    if (!existingClaim) {
-      await supabase.from('voucher_claims').insert([
-        {
-          user_id: user.id,
-          voucher_id: data.id,
-          voucher_code: clean,
-          is_used: false,
-        },
-      ]);
-    }
-
     // Batasi potongan maksimal sebesar harga 1 unit dari 1 produk target saja
     const rawDiscount = Number(data.discount_amount ?? data.discount_value ?? 0);
     const cappedSingleProductDiscount = Math.min(rawDiscount, Number(targetCartItem.price || 0));
 
+    setVoucherCode(data.code.toUpperCase());
     setAppliedVoucher({
       ...data,
       effective_discount: cappedSingleProductDiscount,
@@ -282,18 +283,7 @@ export default function CheckoutPage() {
     }
   };
 
-  const handleCheckoutSubmit = async (e) => {
-    e.preventDefault();
-    if (!user) {
-      alert('Silakan login terlebih dahulu untuk melanjutkan checkout.');
-      router.push('/login');
-      return;
-    }
-    if (cartItems.length === 0) {
-      alert('Keranjang belanja Anda masih kosong.');
-      return;
-    }
-
+  const submitOrder = async (skipVoucher = false) => {
     setLoading(true);
     try {
       await supabase.from('profiles').upsert(
@@ -322,6 +312,12 @@ export default function CheckoutPage() {
         });
       }
 
+      const activeVoucher = skipVoucher ? null : appliedVoucher;
+      const effectiveDiscount = activeVoucher
+        ? Number(activeVoucher.effective_discount ?? activeVoucher.discount_amount ?? 0)
+        : 0;
+      const finalTotal = Math.max(0, subtotal + shippingCost - effectiveDiscount);
+
       const res = await fetch('/api/checkout', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -330,20 +326,41 @@ export default function CheckoutPage() {
           customerName,
           customerEmail,
           items: cartItems,
-          totalAmount,
+          totalAmount: finalTotal,
           shippingCourier,
           shippingCost,
           shippingAddress,
           shippingLat,
           shippingLng,
           paymentMethod,
-          voucherCode: appliedVoucher ? appliedVoucher.code : null,
-          discountAmount,
+          voucherCode: activeVoucher ? activeVoucher.code : null,
+          discountAmount: effectiveDiscount,
         }),
       });
 
       const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Gagal memproses checkout');
+      if (!res.ok) {
+        const errMsg = data?.error || 'Gagal memproses checkout';
+        const isVoucherError =
+          !skipVoucher &&
+          Boolean(activeVoucher) &&
+          errMsg.toLowerCase().includes('voucher');
+
+        if (isVoucherError) {
+          handleRemoveVoucher();
+          setLoading(false);
+          const normalTotal = Math.max(0, subtotal + shippingCost);
+          const lanjutTanpaVoucher = confirm(
+            `${errMsg}\n\nVoucher telah dilepas otomatis. Lanjut checkout produk yang sama tanpa voucher (Rp ${normalTotal.toLocaleString('id-ID')})?`
+          );
+          if (lanjutTanpaVoucher) {
+            await submitOrder(true);
+          }
+          return;
+        }
+
+        throw new Error(errMsg);
+      }
 
       await deductVariantStocksInSupabase(cartItems, initialStockMap);
 
@@ -358,10 +375,24 @@ export default function CheckoutPage() {
         router.push('/orders');
       }
     } catch (err) {
-      alert('Terjadi kesalahan: ' + err.message);
-    } finally {
       setLoading(false);
+      alert('Terjadi kesalahan: ' + err.message);
     }
+  };
+
+  const handleCheckoutSubmit = async (e) => {
+    e.preventDefault();
+    if (!user) {
+      alert('Silakan login terlebih dahulu untuk melanjutkan checkout.');
+      router.push('/login');
+      return;
+    }
+    if (cartItems.length === 0) {
+      alert('Keranjang belanja Anda masih kosong.');
+      return;
+    }
+
+    await submitOrder(false);
   };
 
   return (
@@ -545,17 +576,50 @@ export default function CheckoutPage() {
                 type="text"
                 placeholder="Masukkan kode voucher..."
                 value={voucherCode}
-                onChange={(e) => setVoucherCode(e.target.value)}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setVoucherCode(val);
+                  if (
+                    appliedVoucher &&
+                    val.trim().toUpperCase() !== String(appliedVoucher.code || '').toUpperCase()
+                  ) {
+                    setAppliedVoucher(null);
+                    try {
+                      localStorage.removeItem('selected_voucher_code');
+                    } catch {}
+                  }
+                  if (val.trim() === '') {
+                    try {
+                      localStorage.removeItem('selected_voucher_code');
+                    } catch {}
+                  }
+                }}
                 className="flex-1 rounded-xl border border-stone-300 px-3.5 py-2 text-sm uppercase text-neutral-900 focus:outline-none focus:border-neutral-950"
               />
-              <button
-                type="button"
-                onClick={handleApplyVoucher}
-                className="px-5 py-2 rounded-full bg-neutral-900 hover:bg-neutral-800 text-white text-xs font-bold uppercase tracking-wider transition"
-              >
-                Pakai
-              </button>
+              {appliedVoucher ? (
+                <button
+                  type="button"
+                  onClick={handleRemoveVoucher}
+                  className="px-5 py-2 rounded-full bg-red-50 hover:bg-red-100 text-red-600 border border-red-200 text-xs font-bold uppercase tracking-wider transition inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" /> Batal
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={handleApplyVoucher}
+                  className="px-5 py-2 rounded-full bg-neutral-900 hover:bg-neutral-800 text-white text-xs font-bold uppercase tracking-wider transition cursor-pointer"
+                >
+                  Pakai
+                </button>
+              )}
             </div>
+            {appliedVoucher && (
+              <p className="text-[11px] text-emerald-700 font-semibold mt-1.5">
+                Voucher <strong>{appliedVoucher.code}</strong> aktif. Hapus isi kolom atau klik{' '}
+                <strong>Batal</strong> jika tidak jadi memakai voucher.
+              </p>
+            )}
           </div>
 
           <div className="pt-4 border-t border-stone-200/80 space-y-2 text-sm">
@@ -574,11 +638,21 @@ export default function CheckoutPage() {
               </span>
             </div>
             {appliedVoucher && (
-              <div className="flex justify-between text-emerald-700 font-semibold">
-                <span>
-                  Diskon Voucher ({appliedVoucher.code} — 1 unit {appliedVoucher.target_product_name})
-                </span>
-                <span>-Rp {discountAmount.toLocaleString('id-ID')}</span>
+              <div className="flex justify-between items-center gap-2 text-emerald-700 font-semibold">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span>
+                    Diskon Voucher ({appliedVoucher.code} — 1 unit{' '}
+                    {appliedVoucher.target_product_name})
+                  </span>
+                  <button
+                    type="button"
+                    onClick={handleRemoveVoucher}
+                    className="text-[11px] font-bold text-red-600 hover:text-red-700 underline cursor-pointer"
+                  >
+                    Hapus
+                  </button>
+                </div>
+                <span className="shrink-0">-Rp {discountAmount.toLocaleString('id-ID')}</span>
               </div>
             )}
             <div className="flex justify-between items-center pt-3 border-t border-stone-200/80">
